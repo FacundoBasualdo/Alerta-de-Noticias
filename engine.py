@@ -119,23 +119,17 @@ def enviar_telegram(medio: str, titulo: str, url: str, eval_ia: EvaluacionNotici
     titulo_safe = html.escape(titulo)
     exp_safe = html.escape(eval_ia.explicacion)
     url_limpia = (url or "").strip()
+    url_safe = html.escape(url_limpia, quote=True)
 
-    if url_limpia.startswith("http"):
-        url_safe = html.escape(url_limpia, quote=True)
-        if "google.com/search?q=" in url_limpia:
-            bloque_enlace = f'🔎 <a href="{url_safe}">Buscar y abrir nota en Google</a>'
-        else:
-            bloque_enlace = f'🔗 <a href="{url_safe}">Leer nota completa</a>\n<code>{html.escape(url_limpia)}</code>'
-    else:
-        bloque_enlace = "⚠️ <i>Enlace no disponible</i>"
+    enlace = f'🔗 <a href="{url_safe}">Leer nota completa</a>' if url_limpia.startswith("http") else ""
 
     mensaje = (
         f"<b>{icono}</b> (Riesgo: {eval_ia.nivel_riesgo}/10)\n\n"
         f"📌 <b>Medio:</b> {medio_safe}\n"
         f"📝 <b>Titular:</b> {titulo_safe}\n\n"
         f"🤖 <b>Análisis:</b> {exp_safe}\n"
-        f"{bloque_enlace}"
-    )
+        f"{enlace}"
+    ).strip()
 
     resp = requests.post(
         f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
