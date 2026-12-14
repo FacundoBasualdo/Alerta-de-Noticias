@@ -2,9 +2,8 @@ name: Monitor Noticias Santacroce
 
 on:
   schedule:
-    # Se ejecuta cada 5 minutos, las 24 horas
     - cron: '*/5 * * * *'
-  workflow_dispatch: # Te permite correrlo manual con 1 clic cuando quieras
+  workflow_dispatch:
 
 jobs:
   escanear:
