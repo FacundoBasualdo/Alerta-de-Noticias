@@ -7,6 +7,7 @@ from urllib.parse import quote, unquote, parse_qs, urlsplit, urlunsplit
 from datetime import datetime, timezone
 from typing import Literal
 import requests
+import urllib3.util.connection
 from dotenv import load_dotenv
 from ddgs import DDGS
 from googlenewsdecoder import gnewsdecoder
@@ -14,6 +15,12 @@ from google import genai
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, Column, Integer, String, DateTime, Text
 from sqlalchemy.orm import declarative_base, sessionmaker
+
+# Fuerza IPv4 en GitHub Actions para evitar ConnectionResetError (104) con Telegram
+try:
+    urllib3.util.connection.HAS_IPV6 = False
+except Exception:
+    pass
 
 load_dotenv()
 
@@ -104,9 +111,9 @@ def limpiar_url_google_news(url: str) -> str:
         pass
     return url
 
-def enviar_telegram(medio: str, titulo: str, url: str, eval_ia: EvaluacionNoticia):
+def enviar_telegram(medio: str, titulo: str, url: str, eval_ia: EvaluacionNoticia) -> bool:
     if not TG_TOKEN or not TG_CHAT_ID:
-        return
+        return True
     
     icono = {
         "MENTIRA_DETECTADA": "🚨 MENTIRA / FAKE NEWS",
@@ -144,30 +151,36 @@ def enviar_telegram(medio: str, titulo: str, url: str, eval_ia: EvaluacionNotici
                 timeout=15
             )
             if resp.status_code == 200:
-                time.sleep(0.5)
-                return
+                time.sleep(0.8)
+                return True
             print(f"Error enviando a Telegram ({resp.status_code}): {resp.text}")
         except requests.exceptions.RequestException as e:
             print(f"Reintento Telegram {intento + 1}/3 ({e})...")
-            time.sleep(2)
-            
+            time.sleep(2 * (intento + 1))
+
+    return False
 
 def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
     resultados = []
     urls_vistas = set()
 
-    # 1. GOOGLE NEWS RSS (consultas simples sin OR para evitar fallos del parser)
     consultas_gnews = [
         f'"{PERSONA}" when:7d',
         f'"{PERSONA_COMPLETA}" when:7d',
         '"Santacroce" "Funes" when:7d'
     ]
 
-    for q in consultas_gnews:
+    for idx, q in enumerate(consultas_gnews):
+        if idx > 0:
+            time.sleep(1.5)
         try:
             rss_query = quote(q, safe="")
             rss_url = f"https://news.google.com/rss/search?q={rss_query}&hl=es-419&gl=AR&ceid=AR:es-419"
             resp = requests.get(rss_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+            if b"<rss" not in resp.content and b"<feed" not in resp.content:
+                print(f"Aviso Google News ({q}): respuesta no XML (status {resp.status_code})")
+                continue
+
             root = ET.fromstring(resp.content)
             items = list(root.iter("item"))
             print(f"Google News ({q}) -> status {resp.status_code}, {len(items)} notas")
@@ -188,9 +201,8 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
                     "texto": titulo
                 })
         except Exception as e:
-            print(f"Error leyendo Google News RSS ({q}): {e}")
+            print(f"Aviso leyendo Google News RSS ({q}): {e}")
 
-    # 2. DUCKDUCKGO WEB SEARCH
     if incluir_ddg:
         try:
             with DDGS() as ddgs:
@@ -283,6 +295,10 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
         if not eval_ia.es_sobre_la_persona:
             continue
 
+        enviado = enviar_telegram(item["medio"], item["texto"], url, eval_ia)
+        if not enviado:
+            continue
+
         registro = Mencion(
             hash_unico=h,
             plataforma=item["medio"],
@@ -297,8 +313,6 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
         db.add(registro)
         db.commit()
         nuevos += 1
-
-        enviar_telegram(item["medio"], item["texto"], url, eval_ia)
 
     db.close()
     return {
