@@ -9,7 +9,7 @@ print(f"Monitor activo: Google News cada {INTERVALO_MINUTOS} min | Web profunda 
 
 while True:
     ahora = datetime.now().strftime("%H:%M:%S")
-    usar_ddg = (ciclo % 5 == 0)  # Cada 5 ciclos (15 min) consulta también DuckDuckGo
+    usar_ddg = (ciclo % 5 == 0)  
     try:
         resultado = ejecutar_escaneo(incluir_ddg=usar_ddg)
         print(f"[{ahora}] Escaneo (DDG={usar_ddg}): {resultado}")

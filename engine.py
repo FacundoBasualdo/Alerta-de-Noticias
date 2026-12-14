@@ -122,43 +122,55 @@ def enviar_telegram(medio: str, titulo: str, url: str, eval_ia: EvaluacionNotici
 
 def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
     resultados = []
-    query = f'"{PERSONA}" OR "{PERSONA_COMPLETA}" OR ("Santacroce" AND "Funes")'
+    urls_vistas = set()
 
-    # 1. GOOGLE NEWS RSS (ventana de 48h para evitar pérdidas por demora de indexación)
-    try:
-        rss_query = quote(f'{query} when:2d', safe="")
-        rss_url = f"https://news.google.com/rss/search?q={rss_query}&hl=es-419&gl=AR&ceid=AR:es-419"
-        resp = requests.get(rss_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
-        root = ET.fromstring(resp.content)
+    # 1. GOOGLE NEWS RSS (dos consultas limpias para que Google no rechace los paréntesis)
+    consultas_gnews = [
+        f'"{PERSONA}" OR "{PERSONA_COMPLETA}" when:7d',
+        '"Santacroce" "Funes" when:7d'
+    ]
 
-        for item in root.iter("item"):
-            titulo = item.findtext("title") or ""
-            link_bruto = item.findtext("link") or ""
-            link_real = limpiar_url_google_news(link_bruto)
-            source_el = item.find("source")
-            medio = source_el.text if source_el is not None and source_el.text else "Google News"
-            resultados.append({
-                "medio": medio,
-                "url": link_real,
-                "texto": titulo
-            })
-    except Exception as e:
-        print(f"Error leyendo Google News RSS: {e}")
+    for q in consultas_gnews:
+        try:
+            rss_query = quote(q, safe="")
+            rss_url = f"https://news.google.com/rss/search?q={rss_query}&hl=es-419&gl=AR&ceid=AR:es-419"
+            resp = requests.get(rss_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+            root = ET.fromstring(resp.content)
 
-    # 2. DUCKDUCKGO WEB SEARCH (ampliado a 35 resultados)
+            for item in root.iter("item"):
+                titulo = item.findtext("title") or ""
+                link_bruto = item.findtext("link") or ""
+                link_real = limpiar_url_google_news(link_bruto)
+                if link_real in urls_vistas:
+                    continue
+                urls_vistas.add(link_real)
+
+                source_el = item.find("source")
+                medio = source_el.text if source_el is not None and source_el.text else extraer_medio(link_real)
+                resultados.append({
+                    "medio": medio,
+                    "url": link_real,
+                    "texto": titulo
+                })
+        except Exception as e:
+            print(f"Error leyendo Google News RSS ({q}): {e}")
+
+    # 2. DUCKDUCKGO WEB SEARCH (consulta simple sin paréntesis)
     if incluir_ddg:
         try:
             with DDGS() as ddgs:
-                for r in ddgs.text(query, region="ar-es", timelimit="d", max_results=35):
+                for r in ddgs.text(f'"{PERSONA}" Funes', region="ar-es", timelimit="w", max_results=25):
                     link = r.get("href", "")
-                    medio = extraer_medio(link)
+                    if not link or link in urls_vistas:
+                        continue
+                    urls_vistas.add(link)
                     resultados.append({
-                        "medio": medio,
+                        "medio": extraer_medio(link),
                         "url": link,
                         "texto": f"{r.get('title', '')} - {r.get('body', '')}"
-                })
+                    })
         except Exception as e:
-            print(f"Error leyendo DuckDuckGo: {e}")
+            print(f"Aviso DuckDuckGo: {e}")
 
     return resultados
 
@@ -177,7 +189,6 @@ def analizar_noticia(texto: str) -> EvaluacionNoticia:
     Dictamina si trata sobre él, resume brevemente de qué habla y clasifica si dice algo falso respecto a los hechos verificados, si lanza acusaciones sin pruebas, si es crítica periodística o si es una nota informativa/positiva.
     """
     
-    # Reintenta 3 veces en gemini-3.5-flash-lite si hay pico 503
     for intento in range(3):
         try:
             resp = client.models.generate_content(
