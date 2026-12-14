@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, Column, Integer, String, DateTime, Text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-# Fuerza IPv4 en GitHub Actions para evitar ConnectionResetError (104) con Telegram
+# Fuerza IPv4 en GitHub Actions para evitar cortes SSL (Errno 104) con Telegram
 try:
     urllib3.util.connection.HAS_IPV6 = False
 except Exception:
@@ -37,14 +37,24 @@ HECHOS_VERIFICADOS = (os.getenv("HECHOS_VERIFICADOS") or "").strip()
 TG_TOKEN = limpiar_env("TELEGRAM_BOT_TOKEN")
 TG_CHAT_ID = limpiar_env("TELEGRAM_CHAT_ID")
 
+# Ritmo calibrado por servicio
+PAUSA_RSS = 1.5
+PAUSA_DDG = 2.0
+PAUSA_IA = 2.5
+PAUSA_TG = 1.2
+MAX_NUEVOS_POR_CORRIDA = 10
+
 DATABASE_URL = limpiar_env("DATABASE_URL", "sqlite:///reputacion.db")
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
-engine = create_engine(DATABASE_URL, connect_args=connect_args)
+engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=True)
 SessionLocal = sessionmaker(bind=engine)
 Base = declarative_base()
+
+# Sesión HTTPS reutilizable para no repetir handshakes SSL con Telegram
+tg_session = requests.Session()
 
 class Mencion(Base):
     __tablename__ = "menciones"
@@ -105,6 +115,7 @@ def limpiar_url_google_news(url: str) -> str:
         return url
     try:
         decodificado = gnewsdecoder(url, interval=1)
+        time.sleep(0.5)
         if decodificado.get("status") and decodificado.get("decoded_url"):
             return decodificado["decoded_url"]
     except Exception:
@@ -112,6 +123,7 @@ def limpiar_url_google_news(url: str) -> str:
     return url
 
 def enviar_telegram(medio: str, titulo: str, url: str, eval_ia: EvaluacionNoticia) -> bool:
+    global tg_session
     if not TG_TOKEN or not TG_CHAT_ID:
         return True
     
@@ -140,7 +152,7 @@ def enviar_telegram(medio: str, titulo: str, url: str, eval_ia: EvaluacionNotici
 
     for intento in range(3):
         try:
-            resp = requests.post(
+            resp = tg_session.post(
                 f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
                 json={
                     "chat_id": TG_CHAT_ID,
@@ -151,12 +163,15 @@ def enviar_telegram(medio: str, titulo: str, url: str, eval_ia: EvaluacionNotici
                 timeout=15
             )
             if resp.status_code == 200:
-                time.sleep(0.8)
+                time.sleep(PAUSA_TG)
                 return True
-            print(f"Error enviando a Telegram ({resp.status_code}): {resp.text}")
-        except requests.exceptions.RequestException as e:
-            print(f"Reintento Telegram {intento + 1}/3 ({e})...")
-            time.sleep(2 * (intento + 1))
+            print(f"Error Telegram ({resp.status_code}): {resp.text}")
+        except Exception as e:
+            tg_session.close()
+            tg_session = requests.Session()
+            espera = 2 * (intento + 1)
+            print(f"Reintento Telegram {intento + 1}/3 en {espera}s ({e})...")
+            time.sleep(espera)
 
     return False
 
@@ -172,13 +187,13 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
 
     for idx, q in enumerate(consultas_gnews):
         if idx > 0:
-            time.sleep(1.5)
+            time.sleep(PAUSA_RSS)
         try:
             rss_query = quote(q, safe="")
             rss_url = f"https://news.google.com/rss/search?q={rss_query}&hl=es-419&gl=AR&ceid=AR:es-419"
             resp = requests.get(rss_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
             if b"<rss" not in resp.content and b"<feed" not in resp.content:
-                print(f"Aviso Google News ({q}): respuesta no XML (status {resp.status_code})")
+                print(f"Aviso Google News ({q}): sin XML (status {resp.status_code})")
                 continue
 
             root = ET.fromstring(resp.content)
@@ -201,12 +216,13 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
                     "texto": titulo
                 })
         except Exception as e:
-            print(f"Aviso leyendo Google News RSS ({q}): {e}")
+            print(f"Aviso Google News RSS ({q}): {e}")
 
     if incluir_ddg:
+        time.sleep(PAUSA_DDG)
         try:
             with DDGS() as ddgs:
-                ddg_items = list(ddgs.text(f'"{PERSONA}" Funes', region="ar-es", timelimit="w", max_results=25))
+                ddg_items = list(ddgs.text(f'"{PERSONA}" Funes', region="ar-es", timelimit="w", max_results=15))
                 print(f"DuckDuckGo -> {len(ddg_items)} resultados crudos")
                 for r in ddg_items:
                     titulo_raw = r.get("title", "")
@@ -260,10 +276,12 @@ def analizar_noticia(texto: str) -> EvaluacionNoticia:
                     "response_schema": EvaluacionNoticia,
                 },
             )
+            time.sleep(PAUSA_IA)
             return EvaluacionNoticia.model_validate_json(resp.text)
         except Exception as e:
-            print(f"Reintento IA {intento + 1}/3 ({e})...")
-            time.sleep(4)
+            espera = 4 * (intento + 1)
+            print(f"Reintento IA {intento + 1}/3 en {espera}s ({e})...")
+            time.sleep(espera)
 
     return EvaluacionNoticia(
         es_sobre_la_persona=True,
@@ -280,39 +298,46 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
     ya_existentes = 0
 
     for item in noticias:
-        url = item["url"]
-        if not url:
-            continue
-        
-        url_canonica = normalizar_url(url)
-        h = hashlib.sha256(url_canonica.encode("utf-8")).hexdigest()
-        
-        if db.query(Mencion).filter_by(hash_unico=h).first():
-            ya_existentes += 1
-            continue
+        if nuevos >= MAX_NUEVOS_POR_CORRIDA:
+            print(f"Tope de {MAX_NUEVOS_POR_CORRIDA} alertas alcanzado en esta corrida; el resto sale en el próximo ciclo.")
+            break
 
-        eval_ia = analizar_noticia(item["texto"])
-        if not eval_ia.es_sobre_la_persona:
-            continue
+        try:
+            url = item["url"]
+            if not url:
+                continue
+            
+            url_canonica = normalizar_url(url)
+            h = hashlib.sha256(url_canonica.encode("utf-8")).hexdigest()
+            
+            if db.query(Mencion).filter_by(hash_unico=h).first():
+                ya_existentes += 1
+                continue
 
-        enviado = enviar_telegram(item["medio"], item["texto"], url, eval_ia)
-        if not enviado:
-            continue
+            eval_ia = analizar_noticia(item["texto"])
+            if not eval_ia.es_sobre_la_persona:
+                continue
 
-        registro = Mencion(
-            hash_unico=h,
-            plataforma=item["medio"],
-            autor=item["medio"],
-            url_origen=url,
-            texto=item["texto"],
-            veredicto=eval_ia.veredicto,
-            afirmacion_falsa=eval_ia.afirmacion_falsa,
-            explicacion_ia=eval_ia.explicacion,
-            nivel_riesgo=eval_ia.nivel_riesgo,
-        )
-        db.add(registro)
-        db.commit()
-        nuevos += 1
+            if not enviar_telegram(item["medio"], item["texto"], url, eval_ia):
+                continue
+
+            registro = Mencion(
+                hash_unico=h,
+                plataforma=item["medio"],
+                autor=item["medio"],
+                url_origen=url,
+                texto=item["texto"],
+                veredicto=eval_ia.veredicto,
+                afirmacion_falsa=eval_ia.afirmacion_falsa,
+                explicacion_ia=eval_ia.explicacion,
+                nivel_riesgo=eval_ia.nivel_riesgo,
+            )
+            db.add(registro)
+            db.commit()
+            nuevos += 1
+        except Exception as e:
+            db.rollback()
+            print(f"Aviso procesando noticia ({item.get('medio')}): {e}")
 
     db.close()
     return {
