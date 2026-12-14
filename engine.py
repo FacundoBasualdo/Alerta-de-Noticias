@@ -1,8 +1,11 @@
 import os
+import re
 import time
 import html
 import hashlib
+import unicodedata
 import xml.etree.ElementTree as ET
+from difflib import SequenceMatcher
 from urllib.parse import quote, unquote, parse_qs, urlsplit, urlunsplit
 from datetime import datetime, timezone
 from typing import Literal
@@ -73,17 +76,56 @@ class Mencion(Base):
 Base.metadata.create_all(bind=engine)
 
 class EvaluacionNoticia(BaseModel):
-    es_sobre_la_persona: bool = Field(description="True si habla sobre Rolvíder 'Roly' Santacroce (Intendente de Funes), False si es homónimo.")
+    es_sobre_la_persona: bool = Field(
+        description="True SOLO si nombra o hace referencia directa a Rolvíder 'Roly' Santacroce o al intendente de Funes. False si es una nota general de Funes donde no lo nombran o si es homónimo."
+    )
     veredicto: Literal["MENTIRA_DETECTADA", "SOSPECHOSO_SIN_PRUEBAS", "OPINION_CRITICA", "VERDADERO_O_NEUTRO"]
     afirmacion_falsa: str = Field(description="Cita de la falsedad o acusación sin sustento si existe; sino vacío.")
     explicacion: str = Field(description="Resumen breve de lo que dice la noticia o publicación y su tono.")
     nivel_riesgo: int = Field(description="Del 1 (nota neutral/positiva) al 10 (noticia falsa grave o escándalo).")
 
+def quitar_acentos(texto: str) -> str:
+    return "".join(
+        c for c in unicodedata.normalize("NFD", texto)
+        if unicodedata.category(c) != "Mn"
+    )
+
+def extraer_titular_limpio(titulo_raw: str) -> str:
+    partes = (titulo_raw or "").rsplit(" - ", 1)
+    if len(partes) == 2 and len(partes[1].strip()) < 45:
+        return partes[0].strip()
+    return (titulo_raw or "").strip()
+
+def limpiar_titulo_comparacion(titulo: str) -> str:
+    base = extraer_titular_limpio(titulo).lower()
+    base = quitar_acentos(base)
+    base = re.sub(r"[^a-z0-9\s]", "", base)
+    return " ".join(base.split())
+
+def es_titulo_repetido(titulo_nuevo: str, titulos_recientes: list[str], umbral: float = 0.82) -> bool:
+    norm_nuevo = limpiar_titulo_comparacion(titulo_nuevo)
+    if len(norm_nuevo) < 12:
+        return False
+    for norm_viejo in titulos_recientes:
+        if not norm_viejo:
+            continue
+        if norm_nuevo == norm_viejo:
+            return True
+        if SequenceMatcher(None, norm_nuevo, norm_viejo).ratio() >= umbral:
+            return True
+    return False
+
+def menciona_objetivo(texto: str) -> bool:
+    t = quitar_acentos((texto or "").lower())
+    if any(palabra in t for palabra in ["santacroce", "roly", "rolvider"]):
+        return True
+    if "intendente" in t and "funes" in t:
+        return True
+    return False
+
 def normalizar_url(url: str) -> str:
     partes = urlsplit(url.strip())
     netloc = partes.netloc.lower()
-    if netloc == "www.google.com" and partes.path == "/search":
-        return url.strip()
     if "facebook.com" in netloc and partes.query:
         return urlunsplit((partes.scheme, netloc, partes.path.rstrip("/"), partes.query, ""))
     return urlunsplit((partes.scheme, netloc, partes.path.rstrip("/"), "", ""))
@@ -100,13 +142,13 @@ def extraer_medio(url: str, fallback: str = "Web") -> str:
     }
     if dominio in redes:
         return redes[dominio]
-    return dominio if dominio and "." in dominio and dominio != "google.com" else fallback
+    return dominio if dominio and "." in dominio and "google." not in dominio else fallback
 
 def extraer_medio_titulo(titulo: str, fallback: str = "Web") -> str:
     partes = titulo.split(" - ")
     if len(partes) >= 2:
-        candidato = partes[1].split("·")[0].strip()
-        if candidato and len(candidato) < 50 and "ago" not in candidato.lower():
+        candidato = partes[-1].split("·")[0].strip()
+        if candidato and len(candidato) < 45 and "ago" not in candidato.lower():
             return candidato
     return fallback
 
@@ -137,7 +179,7 @@ def enviar_telegram(medio: str, titulo: str, url: str, eval_ia: EvaluacionNotici
     global tg_session
     if not TG_TOKEN or not TG_CHAT_ID:
         return True
-    
+
     icono = {
         "MENTIRA_DETECTADA": "🚨 MENTIRA / FAKE NEWS",
         "SOSPECHOSO_SIN_PRUEBAS": "⚠️ DIFAMACIÓN SIN PRUEBAS",
@@ -190,9 +232,11 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
     resultados = []
     urls_vistas = set()
 
+    # Busca por nombre aunque la nota no mencione "Funes", más variante por cargo
     consultas_gnews = [
         f'"{PERSONA}" when:1d',
         f'"{PERSONA_COMPLETA}" when:1d',
+        '"Santacroce" "intendente" when:1d',
         '"Santacroce" "Funes" when:1d'
     ]
 
@@ -212,60 +256,69 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
             print(f"Google News ({q}) -> status {resp.status_code}, {len(items)} notas")
 
             for item in items:
-                titulo = item.findtext("title") or ""
+                titulo_raw = item.findtext("title") or ""
                 link_bruto = item.findtext("link") or ""
                 link_real = limpiar_url_google_news(link_bruto)
-                if not link_real or link_real in urls_vistas:
+                if not link_real or not link_real.startswith("http") or "news.google.com" in link_real:
                     continue
-                urls_vistas.add(link_real)
+
+                url_canon = normalizar_url(link_real)
+                if url_canon in urls_vistas:
+                    continue
+                urls_vistas.add(url_canon)
 
                 source_el = item.find("source")
-                medio = source_el.text if source_el is not None and source_el.text else extraer_medio(link_real)
+                medio = source_el.text if source_el is not None and source_el.text else extraer_medio(link_real, fallback=extraer_medio_titulo(titulo_raw))
+                titular_limpio = extraer_titular_limpio(titulo_raw)
+
                 resultados.append({
                     "medio": medio,
                     "url": link_real,
-                    "texto": titulo
+                    "titulo": titular_limpio,
+                    "texto": titular_limpio
                 })
         except Exception as e:
             print(f"Aviso Google News RSS ({q}): {e}")
 
     if incluir_ddg:
+        # (consulta, límite, ventana_tiempo: "d"=día, "w"=semana, "m"=mes)
         consultas_ddg = [
-            (f'"{PERSONA}" Funes', 15),
-            (f'site:x.com "{PERSONA}" Funes', 8),
-            (f'site:instagram.com "{PERSONA}" Funes', 8),
-            (f'site:facebook.com "{PERSONA}" Funes', 8),
+            (f'"{PERSONA}"', 15, "d"),
+            (f'site:x.com "Santacroce" Funes', 10, "w"),
+            (f'site:x.com "{PERSONA}"', 10, "w"),
+            (f'site:instagram.com "Santacroce" Funes', 10, "w"),
+            (f'site:facebook.com "Santacroce" Funes', 10, "w"),
         ]
         try:
             with DDGS() as ddgs:
-                for idx_ddg, (consulta, limite) in enumerate(consultas_ddg):
+                for idx_ddg, (consulta, limite, ventana) in enumerate(consultas_ddg):
                     if idx_ddg > 0:
                         time.sleep(PAUSA_DDG)
                     try:
-                        ddg_items = list(ddgs.text(consulta, region="ar-es", timelimit="d", max_results=limite))
+                        ddg_items = list(ddgs.text(consulta, region="ar-es", timelimit=ventana, max_results=limite))
                         print(f"DuckDuckGo ({consulta}) -> {len(ddg_items)} resultados crudos")
                         for r in ddg_items:
                             titulo_raw = r.get("title", "")
+                            body_raw = r.get("body", "")
                             link_bruto = r.get("href", "")
                             link = limpiar_url_ddg(link_bruto)
 
-                            if link.startswith("http"):
-                                medio = extraer_medio(link, fallback=extraer_medio_titulo(titulo_raw))
-                            else:
-                                titular_base = titulo_raw.split(" - ")[0].strip()
-                                if not titular_base:
-                                    continue
-                                medio = extraer_medio_titulo(titulo_raw)
-                                link = f"https://www.google.com/search?q={quote(titular_base)}"
-
-                            if link in urls_vistas:
+                            if not link.startswith("http") or "google.com/search" in link or "duckduckgo.com" in link:
                                 continue
-                            urls_vistas.add(link)
+
+                            url_canon = normalizar_url(link)
+                            if url_canon in urls_vistas:
+                                continue
+                            urls_vistas.add(url_canon)
+
+                            medio = extraer_medio(link, fallback=extraer_medio_titulo(titulo_raw))
+                            titular_limpio = extraer_titular_limpio(titulo_raw) or titulo_raw.strip()
 
                             resultados.append({
                                 "medio": medio,
                                 "url": link,
-                                "texto": f"{titulo_raw} - {r.get('body', '')}"
+                                "titulo": titular_limpio,
+                                "texto": f"{titular_limpio}. {body_raw}".strip()
                             })
                     except Exception as e_q:
                         print(f"Aviso DuckDuckGo ({consulta}): {e_q}")
@@ -278,17 +331,20 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
 def analizar_noticia(texto: str) -> EvaluacionNoticia:
     client = genai.Client(api_key=GEMINI_KEY)
     prompt = f"""
-    Analiza esta noticia o publicación en redes sociales sobre "{PERSONA}" ({PERSONA_COMPLETA}).
-    
+    Analiza esta noticia o publicación sobre "{PERSONA}" ({PERSONA_COMPLETA}).
+
     HECHOS VERIFICADOS SOBRE LA PERSONA:
     {HECHOS_VERIFICADOS}
-    
+
     CONTENIDO:
     "{texto}"
-    
-    Dictamina si trata sobre él, resume brevemente de qué habla y clasifica si dice algo falso respecto a los hechos verificados, si lanza acusaciones sin pruebas, si es crítica periodística o si es una nota/posteo informativo o positivo.
+
+    REGLAS ESTRICTAS DE FILTRADO:
+    1. Marca es_sobre_la_persona = True ÚNICAMENTE si el contenido nombra o hace referencia directa a Rolvíder "Roly" Santacroce o al intendente de Funes (aunque la noticia trate sobre Rosario, Santa Fe, política provincial/nacional o un evento fuera de Funes).
+    2. Marca es_sobre_la_persona = False si es una noticia general sobre la ciudad de Funes, su municipalidad o terceros donde NO se nombra ni se habla de Santacroce/Roly/intendente, o si se trata de un homónimo.
+    3. Resume brevemente de qué habla y clasifica si dice algo falso respecto a los hechos verificados, si lanza acusaciones sin pruebas, si es crítica periodística o si es una nota/posteo informativo o positivo.
     """
-    
+
     for intento in range(3):
         try:
             resp = client.models.generate_content(
@@ -320,6 +376,13 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
     nuevos = 0
     ya_existentes = 0
 
+    # Solo evita que el MISMO medio mande la misma nota dos veces por distinta URL
+    ultimas = db.query(Mencion).order_by(Mencion.id.desc()).limit(100).all()
+    vistos_por_medio = {
+        ((m.plataforma or "").lower().strip(), limpiar_titulo_comparacion(m.texto or ""))
+        for m in ultimas
+    }
+
     for item in noticias:
         if nuevos >= MAX_NUEVOS_POR_CORRIDA:
             print(f"Tope de {MAX_NUEVOS_POR_CORRIDA} alertas alcanzado en esta corrida; el resto sale en el próximo ciclo.")
@@ -329,19 +392,31 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
             url = item["url"]
             if not url:
                 continue
-            
+
             url_canonica = normalizar_url(url)
             h = hashlib.sha256(url_canonica.encode("utf-8")).hexdigest()
-            
+
             if db.query(Mencion).filter_by(hash_unico=h).first():
                 ya_existentes += 1
+                continue
+
+            clave_medio_titulo = (
+                item["medio"].lower().strip(),
+                limpiar_titulo_comparacion(item["titulo"])
+            )
+            if clave_medio_titulo[1] and clave_medio_titulo in vistos_por_medio:
+                ya_existentes += 1
+                continue
+
+            # Descarta notas generales de Funes que no nombran a Roly/Santacroce/intendente
+            if not menciona_objetivo(item["texto"]):
                 continue
 
             eval_ia = analizar_noticia(item["texto"])
             if not eval_ia.es_sobre_la_persona:
                 continue
 
-            if not enviar_telegram(item["medio"], item["texto"], url, eval_ia):
+            if not enviar_telegram(item["medio"], item["titulo"], url, eval_ia):
                 continue
 
             registro = Mencion(
@@ -349,7 +424,7 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
                 plataforma=item["medio"],
                 autor=item["medio"],
                 url_origen=url,
-                texto=item["texto"],
+                texto=item["titulo"],
                 veredicto=eval_ia.veredicto,
                 afirmacion_falsa=eval_ia.afirmacion_falsa,
                 explicacion_ia=eval_ia.explicacion,
@@ -357,6 +432,7 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
             )
             db.add(registro)
             db.commit()
+            vistos_por_medio.add(clave_medio_titulo)
             nuevos += 1
         except Exception as e:
             db.rollback()
