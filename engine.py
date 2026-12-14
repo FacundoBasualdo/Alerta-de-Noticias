@@ -3,7 +3,7 @@ import time
 import html
 import hashlib
 import xml.etree.ElementTree as ET
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 from datetime import datetime, timezone
 from typing import Literal
 import requests
@@ -24,8 +24,7 @@ HECHOS_VERIFICADOS = os.getenv("HECHOS_VERIFICADOS", "")
 TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TG_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
-
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///reputacion.db")
+DATABASE_URL = (os.getenv("DATABASE_URL") or "sqlite:///reputacion.db").strip().strip('"').strip("'")
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
@@ -56,6 +55,16 @@ class EvaluacionNoticia(BaseModel):
     afirmacion_falsa: str = Field(description="Cita de la falsedad o acusación sin sustento si existe; sino vacío.")
     explicacion: str = Field(description="Resumen breve de lo que dice la noticia y su tono.")
     nivel_riesgo: int = Field(description="Del 1 (nota neutral/positiva) al 10 (noticia falsa grave o escándalo).")
+
+def normalizar_url(url: str) -> str:
+    partes = urlsplit(url.strip())
+    return urlunsplit((partes.scheme, partes.netloc.lower(), partes.path.rstrip("/"), "", ""))
+
+def extraer_medio(url: str, fallback: str = "Web") -> str:
+    dominio = urlsplit(url.strip()).netloc.lower()
+    if dominio.startswith("www."):
+        dominio = dominio[4:]
+    return dominio if dominio and "." in dominio else fallback
 
 def limpiar_url_google_news(url: str) -> str:
     if "news.google.com" not in url:
@@ -113,11 +122,11 @@ def enviar_telegram(medio: str, titulo: str, url: str, eval_ia: EvaluacionNotici
 
 def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
     resultados = []
-    query = f'"{PERSONA}" OR "{PERSONA_COMPLETA}"'
+    query = f'"{PERSONA}" OR "{PERSONA_COMPLETA}" OR ("Santacroce" AND "Funes")'
 
-    # 1. GOOGLE NEWS RSS
+    # 1. GOOGLE NEWS RSS (ventana de 48h para evitar pérdidas por demora de indexación)
     try:
-        rss_query = quote(f'{query} when:1d', safe="")
+        rss_query = quote(f'{query} when:2d', safe="")
         rss_url = f"https://news.google.com/rss/search?q={rss_query}&hl=es-419&gl=AR&ceid=AR:es-419"
         resp = requests.get(rss_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
         root = ET.fromstring(resp.content)
@@ -136,22 +145,23 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
     except Exception as e:
         print(f"Error leyendo Google News RSS: {e}")
 
-    # 2. DUCKDUCKGO WEB SEARCH
+    # 2. DUCKDUCKGO WEB SEARCH (ampliado a 35 resultados)
     if incluir_ddg:
         try:
             with DDGS() as ddgs:
-                for r in ddgs.text(query, region="ar-es", timelimit="d", max_results=20):
+                for r in ddgs.text(query, region="ar-es", timelimit="d", max_results=35):
                     link = r.get("href", "")
-                    dominio = link.split("/")[2] if "/" in link else "Web"
+                    medio = extraer_medio(link)
                     resultados.append({
-                        "medio": dominio,
+                        "medio": medio,
                         "url": link,
                         "texto": f"{r.get('title', '')} - {r.get('body', '')}"
-                    })
+                })
         except Exception as e:
             print(f"Error leyendo DuckDuckGo: {e}")
 
     return resultados
+
 
 def analizar_noticia(texto: str) -> EvaluacionNoticia:
     client = genai.Client(api_key=GEMINI_KEY)
@@ -201,8 +211,8 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
         if not url:
             continue
         
-        titulo_limpio = item["texto"].split(" - ")[0].strip().lower()
-        h = hashlib.sha256(titulo_limpio.encode("utf-8")).hexdigest()
+        url_canonica = normalizar_url(url)
+        h = hashlib.sha256(url_canonica.encode("utf-8")).hexdigest()
         
         if db.query(Mencion).filter_by(hash_unico=h).first():
             continue
