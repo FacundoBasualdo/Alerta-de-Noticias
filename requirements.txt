@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+requests
+google-genai
+pydantic
+python-dotenv
+sqlalchemy
+ddgs
+googlenewsdecoder
+psycopg2-binary
