@@ -216,6 +216,7 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
     db = SessionLocal()
     noticias = buscar_noticias_y_web(incluir_ddg=incluir_ddg)
     nuevos = 0
+    ya_existentes = 0
 
     for item in noticias:
         url = item["url"]
@@ -226,6 +227,7 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
         h = hashlib.sha256(url_canonica.encode("utf-8")).hexdigest()
         
         if db.query(Mencion).filter_by(hash_unico=h).first():
+            ya_existentes += 1
             continue
 
         eval_ia = analizar_noticia(item["texto"])
@@ -250,4 +252,8 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
         enviar_telegram(item["medio"], item["texto"], url, eval_ia)
 
     db.close()
-    return {"procesados": len(noticias), "nuevos_guardados": nuevos}
+    return {
+        "procesados": len(noticias),
+        "ya_en_bd": ya_existentes,
+        "nuevos_guardados": nuevos
+    }
