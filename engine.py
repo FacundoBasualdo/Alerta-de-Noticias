@@ -5,14 +5,12 @@ import html
 import hashlib
 import unicodedata
 import xml.etree.ElementTree as ET
-from difflib import SequenceMatcher
 from urllib.parse import quote, unquote, parse_qs, urlsplit, urlunsplit
 from datetime import datetime, timezone
 from typing import Literal
 import requests
 import urllib3.util.connection
 from dotenv import load_dotenv
-from ddgs import DDGS
 from googlenewsdecoder import gnewsdecoder
 from google import genai
 from pydantic import BaseModel, Field
@@ -40,9 +38,15 @@ HECHOS_VERIFICADOS = (os.getenv("HECHOS_VERIFICADOS") or "").strip()
 TG_TOKEN = limpiar_env("TELEGRAM_BOT_TOKEN")
 TG_CHAT_ID = limpiar_env("TELEGRAM_CHAT_ID")
 
+FEEDS_GOOGLE_ALERTS = [
+    "https://www.google.com/alerts/feeds/09485789179549230327/14233826347332974601",
+    "https://www.google.com/alerts/feeds/09485789179549230327/14413422885272173825",
+    "https://www.google.com/alerts/feeds/09485789179549230327/2698461370424703263",
+    "https://www.google.com/alerts/feeds/09485789179549230327/6149125383188130452",
+]
+
 # Ritmo calibrado por servicio
-PAUSA_RSS = 1.5
-PAUSA_DDG = 2.0
+PAUSA_RSS = 1.2
 PAUSA_IA = 2.5
 PAUSA_TG = 1.2
 MAX_NUEVOS_POR_CORRIDA = 10
@@ -56,7 +60,6 @@ engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=Tr
 SessionLocal = sessionmaker(bind=engine)
 Base = declarative_base()
 
-# Sesión HTTPS reutilizable para no repetir handshakes SSL con Telegram
 tg_session = requests.Session()
 
 class Mencion(Base):
@@ -90,30 +93,22 @@ def quitar_acentos(texto: str) -> str:
         if unicodedata.category(c) != "Mn"
     )
 
+def limpiar_html_texto(texto: str) -> str:
+    sin_tags = re.sub(r"<[^>]+>", " ", html.unescape(texto or ""))
+    return " ".join(sin_tags.split()).strip()
+
 def extraer_titular_limpio(titulo_raw: str) -> str:
-    partes = (titulo_raw or "").rsplit(" - ", 1)
+    limpio = limpiar_html_texto(titulo_raw)
+    partes = limpio.rsplit(" - ", 1)
     if len(partes) == 2 and len(partes[1].strip()) < 45:
         return partes[0].strip()
-    return (titulo_raw or "").strip()
+    return limpio
 
 def limpiar_titulo_comparacion(titulo: str) -> str:
     base = extraer_titular_limpio(titulo).lower()
     base = quitar_acentos(base)
     base = re.sub(r"[^a-z0-9\s]", "", base)
     return " ".join(base.split())
-
-def es_titulo_repetido(titulo_nuevo: str, titulos_recientes: list[str], umbral: float = 0.82) -> bool:
-    norm_nuevo = limpiar_titulo_comparacion(titulo_nuevo)
-    if len(norm_nuevo) < 12:
-        return False
-    for norm_viejo in titulos_recientes:
-        if not norm_viejo:
-            continue
-        if norm_nuevo == norm_viejo:
-            return True
-        if SequenceMatcher(None, norm_nuevo, norm_viejo).ratio() >= umbral:
-            return True
-    return False
 
 def menciona_objetivo(texto: str) -> bool:
     t = quitar_acentos((texto or "").lower())
@@ -139,6 +134,8 @@ def extraer_medio(url: str, fallback: str = "Web") -> str:
         "twitter.com": "X (Twitter)",
         "instagram.com": "Instagram",
         "facebook.com": "Facebook",
+        "tiktok.com": "TikTok",
+        "youtube.com": "YouTube",
     }
     if dominio in redes:
         return redes[dominio]
@@ -152,15 +149,11 @@ def extraer_medio_titulo(titulo: str, fallback: str = "Web") -> str:
             return candidato
     return fallback
 
-def limpiar_url_ddg(url: str) -> str:
+def limpiar_url_google_alert(url: str) -> str:
     url = (url or "").strip()
-    if url.startswith("//"):
-        url = "https:" + url
     qs = parse_qs(urlsplit(url).query)
-    if "uddg" in qs and qs["uddg"]:
-        return unquote(qs["uddg"][0])
-    if "ru" in qs and qs["ru"]:
-        return unquote(qs["ru"][0])
+    if "url" in qs and qs["url"]:
+        return unquote(qs["url"][0])
     return url
 
 def limpiar_url_google_news(url: str) -> str:
@@ -193,11 +186,11 @@ def enviar_telegram(medio: str, titulo: str, url: str, eval_ia: EvaluacionNotici
     url_limpia = (url or "").strip()
     url_safe = html.escape(url_limpia, quote=True)
 
-    enlace = f'🔗 <a href="{url_safe}">Leer nota completa</a>' if url_limpia.startswith("http") else ""
+    enlace = f'🔗 <a href="{url_safe}">Ver publicación / nota</a>' if url_limpia.startswith("http") else ""
 
     mensaje = (
         f"<b>{icono}</b> (Riesgo: {eval_ia.nivel_riesgo}/10)\n\n"
-        f"📌 <b>Medio:</b> {medio_safe}\n"
+        f"📌 <b>Fuente:</b> {medio_safe}\n"
         f"📝 <b>Titular:</b> {titulo_safe}\n\n"
         f"🤖 <b>Análisis:</b> {exp_safe}\n"
         f"{enlace}"
@@ -232,7 +225,7 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
     resultados = []
     urls_vistas = set()
 
-    # Busca por nombre aunque la nota no mencione "Funes", más variante por cargo
+    # 1. GOOGLE NEWS RSS (Portales de noticias - últimas 24 hs)
     consultas_gnews = [
         f'"{PERSONA}" when:1d',
         f'"{PERSONA_COMPLETA}" when:1d',
@@ -253,7 +246,7 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
 
             root = ET.fromstring(resp.content)
             items = list(root.iter("item"))
-            print(f"Google News ({q}) -> status {resp.status_code}, {len(items)} notas")
+            print(f"Google News ({q}) -> {len(items)} notas")
 
             for item in items:
                 titulo_raw = item.findtext("title") or ""
@@ -280,50 +273,52 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
         except Exception as e:
             print(f"Aviso Google News RSS ({q}): {e}")
 
-    if incluir_ddg:
-        # (consulta, límite, ventana_tiempo: "d"=día, "w"=semana, "m"=mes)
-        consultas_ddg = [
-            (f'"{PERSONA}"', 15, "d"),
-            (f'site:x.com "Santacroce" Funes', 10, "w"),
-            (f'site:x.com "{PERSONA}"', 10, "w"),
-            (f'site:instagram.com "Santacroce" Funes', 10, "w"),
-            (f'site:facebook.com "Santacroce" Funes', 10, "w"),
-        ]
+    # 2. GOOGLE ALERTS RSS (Redes sociales: Instagram, Facebook, X y menciones web)
+    for feed_url in FEEDS_GOOGLE_ALERTS:
+        if not feed_url.strip():
+            continue
+        time.sleep(PAUSA_RSS)
         try:
-            with DDGS() as ddgs:
-                for idx_ddg, (consulta, limite, ventana) in enumerate(consultas_ddg):
-                    if idx_ddg > 0:
-                        time.sleep(PAUSA_DDG)
-                    try:
-                        ddg_items = list(ddgs.text(consulta, region="ar-es", timelimit=ventana, max_results=limite))
-                        print(f"DuckDuckGo ({consulta}) -> {len(ddg_items)} resultados crudos")
-                        for r in ddg_items:
-                            titulo_raw = r.get("title", "")
-                            body_raw = r.get("body", "")
-                            link_bruto = r.get("href", "")
-                            link = limpiar_url_ddg(link_bruto)
+            resp = requests.get(feed_url.strip(), headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+            root = ET.fromstring(resp.content)
+            entries = [el for el in root.iter() if el.tag.endswith("entry") or el.tag.endswith("item")]
+            print(f"Google Alerts RSS -> {len(entries)} menciones")
 
-                            if not link.startswith("http") or "google.com/search" in link or "duckduckgo.com" in link:
-                                continue
+            for entry in entries:
+                titulo_raw = ""
+                contenido_raw = ""
+                link_bruto = ""
 
-                            url_canon = normalizar_url(link)
-                            if url_canon in urls_vistas:
-                                continue
-                            urls_vistas.add(url_canon)
+                for child in entry:
+                    tag = child.tag.split("}")[-1]
+                    if tag == "title":
+                        titulo_raw = child.text or ""
+                    elif tag in ("content", "summary", "description"):
+                        contenido_raw = child.text or ""
+                    elif tag == "link":
+                        link_bruto = child.attrib.get("href") or child.text or ""
 
-                            medio = extraer_medio(link, fallback=extraer_medio_titulo(titulo_raw))
-                            titular_limpio = extraer_titular_limpio(titulo_raw) or titulo_raw.strip()
+                link_real = limpiar_url_google_alert(link_bruto)
+                if not link_real.startswith("http") or "google.com" in link_real:
+                    continue
 
-                            resultados.append({
-                                "medio": medio,
-                                "url": link,
-                                "titulo": titular_limpio,
-                                "texto": f"{titular_limpio}. {body_raw}".strip()
-                            })
-                    except Exception as e_q:
-                        print(f"Aviso DuckDuckGo ({consulta}): {e_q}")
+                url_canon = normalizar_url(link_real)
+                if url_canon in urls_vistas:
+                    continue
+                urls_vistas.add(url_canon)
+
+                titular_limpio = extraer_titular_limpio(titulo_raw)
+                contenido_limpio = limpiar_html_texto(contenido_raw)
+                medio = extraer_medio(link_real, fallback=extraer_medio_titulo(titulo_raw))
+
+                resultados.append({
+                    "medio": medio,
+                    "url": link_real,
+                    "titulo": titular_limpio or contenido_limpio[:140],
+                    "texto": f"{titular_limpio}. {contenido_limpio}".strip()
+                })
         except Exception as e:
-            print(f"Aviso general DuckDuckGo: {e}")
+            print(f"Aviso Google Alerts RSS: {e}")
 
     return resultados
 
@@ -376,7 +371,6 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
     nuevos = 0
     ya_existentes = 0
 
-    # Solo evita que el MISMO medio mande la misma nota dos veces por distinta URL
     ultimas = db.query(Mencion).order_by(Mencion.id.desc()).limit(100).all()
     vistos_por_medio = {
         ((m.plataforma or "").lower().strip(), limpiar_titulo_comparacion(m.texto or ""))
@@ -408,7 +402,6 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
                 ya_existentes += 1
                 continue
 
-            # Descarta notas generales de Funes que no nombran a Roly/Santacroce/intendente
             if not menciona_objetivo(item["texto"]):
                 continue
 
