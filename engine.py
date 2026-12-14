@@ -180,9 +180,9 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
     urls_vistas = set()
 
     consultas_gnews = [
-        f'"{PERSONA}" when:7d',
-        f'"{PERSONA_COMPLETA}" when:7d',
-        '"Santacroce" "Funes" when:7d'
+        f'"{PERSONA}" when:1d',
+        f'"{PERSONA_COMPLETA}" when:1d',
+        '"Santacroce" "Funes" when:1d'
     ]
 
     for idx, q in enumerate(consultas_gnews):
@@ -344,4 +344,4 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
         "procesados": len(noticias),
         "ya_en_bd": ya_existentes,
         "nuevos_guardados": nuevos
-    }
+    }  
