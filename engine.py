@@ -222,7 +222,7 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
         time.sleep(PAUSA_DDG)
         try:
             with DDGS() as ddgs:
-                ddg_items = list(ddgs.text(f'"{PERSONA}" Funes', region="ar-es", timelimit="w", max_results=15))
+                ddg_items = list(ddgs.text(f'"{PERSONA}" Funes', region="ar-es", timelimit="d", max_results=15))
                 print(f"DuckDuckGo -> {len(ddg_items)} resultados crudos")
                 for r in ddg_items:
                     titulo_raw = r.get("title", "")
