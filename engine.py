@@ -131,18 +131,26 @@ def enviar_telegram(medio: str, titulo: str, url: str, eval_ia: EvaluacionNotici
         f"{enlace}"
     ).strip()
 
-    resp = requests.post(
-        f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
-        json={
-            "chat_id": TG_CHAT_ID,
-            "text": mensaje,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": False
-        },
-        timeout=10
-    )
-    if resp.status_code != 200:
-        print(f"Error enviando a Telegram ({resp.status_code}): {resp.text}")
+    for intento in range(3):
+        try:
+            resp = requests.post(
+                f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
+                json={
+                    "chat_id": TG_CHAT_ID,
+                    "text": mensaje,
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": False
+                },
+                timeout=15
+            )
+            if resp.status_code == 200:
+                time.sleep(0.5)
+                return
+            print(f"Error enviando a Telegram ({resp.status_code}): {resp.text}")
+        except requests.exceptions.RequestException as e:
+            print(f"Reintento Telegram {intento + 1}/3 ({e})...")
+            time.sleep(2)
+            
 
 def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
     resultados = []
