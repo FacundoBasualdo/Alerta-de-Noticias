@@ -136,8 +136,10 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
             rss_url = f"https://news.google.com/rss/search?q={rss_query}&hl=es-419&gl=AR&ceid=AR:es-419"
             resp = requests.get(rss_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
             root = ET.fromstring(resp.content)
+            items = list(root.iter("item"))
+            print(f"Google News ({q}) -> status {resp.status_code}, {len(items)} notas encontradas")
 
-            for item in root.iter("item"):
+            for item in items:
                 titulo = item.findtext("title") or ""
                 link_bruto = item.findtext("link") or ""
                 link_real = limpiar_url_google_news(link_bruto)
