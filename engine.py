@@ -17,14 +17,20 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 
 load_dotenv()
 
-PERSONA = os.getenv("PERSONA_OBJETIVO", "Roly Santacroce")
-PERSONA_COMPLETA = os.getenv("PERSONA_NOMBRE_COMPLETO", "Rolvíder Santacroce")
-GEMINI_KEY = os.getenv("GEMINI_API_KEY")
-HECHOS_VERIFICADOS = os.getenv("HECHOS_VERIFICADOS", "")
-TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-TG_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
+def limpiar_env(clave: str, default: str = "") -> str:
+    val = os.getenv(clave)
+    if not val:
+        return default
+    return val.strip().strip('"').strip("'")
 
-DATABASE_URL = (os.getenv("DATABASE_URL") or "sqlite:///reputacion.db").strip().strip('"').strip("'")
+PERSONA = limpiar_env("PERSONA_OBJETIVO", "Roly Santacroce")
+PERSONA_COMPLETA = limpiar_env("PERSONA_NOMBRE_COMPLETO", "Rolvíder Santacroce")
+GEMINI_KEY = limpiar_env("GEMINI_API_KEY")
+HECHOS_VERIFICADOS = (os.getenv("HECHOS_VERIFICADOS") or "").strip()
+TG_TOKEN = limpiar_env("TELEGRAM_BOT_TOKEN")
+TG_CHAT_ID = limpiar_env("TELEGRAM_CHAT_ID")
+
+DATABASE_URL = limpiar_env("DATABASE_URL", "sqlite:///reputacion.db")
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
@@ -58,22 +64,33 @@ class EvaluacionNoticia(BaseModel):
 
 def normalizar_url(url: str) -> str:
     partes = urlsplit(url.strip())
+    if partes.netloc.lower() == "www.google.com" and partes.path == "/search":
+        return url.strip()
     return urlunsplit((partes.scheme, partes.netloc.lower(), partes.path.rstrip("/"), "", ""))
 
 def extraer_medio(url: str, fallback: str = "Web") -> str:
     dominio = urlsplit(url.strip()).netloc.lower()
     if dominio.startswith("www."):
         dominio = dominio[4:]
-    return dominio if dominio and "." in dominio else fallback
+    return dominio if dominio and "." in dominio and dominio != "google.com" else fallback
+
+def extraer_medio_titulo(titulo: str, fallback: str = "Web") -> str:
+    partes = titulo.split(" - ")
+    if len(partes) >= 2:
+        candidato = partes[1].split("·")[0].strip()
+        if candidato and len(candidato) < 50 and "ago" not in candidato.lower():
+            return candidato
+    return fallback
 
 def limpiar_url_ddg(url: str) -> str:
     url = (url or "").strip()
     if url.startswith("//"):
         url = "https:" + url
-    if "duckduckgo.com/l/" in url or "uddg=" in url:
-        qs = parse_qs(urlsplit(url).query)
-        if "uddg" in qs and qs["uddg"]:
-            return unquote(qs["uddg"][0])
+    qs = parse_qs(urlsplit(url).query)
+    if "uddg" in qs and qs["uddg"]:
+        return unquote(qs["uddg"][0])
+    if "ru" in qs and qs["ru"]:
+        return unquote(qs["ru"][0])
     return url
 
 def limpiar_url_google_news(url: str) -> str:
@@ -105,7 +122,10 @@ def enviar_telegram(medio: str, titulo: str, url: str, eval_ia: EvaluacionNotici
 
     if url_limpia.startswith("http"):
         url_safe = html.escape(url_limpia, quote=True)
-        bloque_enlace = f'🔗 <a href="{url_safe}">Leer nota completa</a>\n<code>{html.escape(url_limpia)}</code>'
+        if "google.com/search?q=" in url_limpia:
+            bloque_enlace = f'🔎 <a href="{url_safe}">Buscar y abrir nota en Google</a>'
+        else:
+            bloque_enlace = f'🔗 <a href="{url_safe}">Leer nota completa</a>\n<code>{html.escape(url_limpia)}</code>'
     else:
         bloque_enlace = "⚠️ <i>Enlace no disponible</i>"
 
@@ -134,9 +154,10 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
     resultados = []
     urls_vistas = set()
 
-    # 1. GOOGLE NEWS RSS (dos consultas limpias para que Google no rechace los paréntesis)
+    # 1. GOOGLE NEWS RSS (consultas simples sin OR para evitar fallos del parser)
     consultas_gnews = [
-        f'"{PERSONA}" OR "{PERSONA_COMPLETA}" when:7d',
+        f'"{PERSONA}" when:7d',
+        f'"{PERSONA_COMPLETA}" when:7d',
         '"Santacroce" "Funes" when:7d'
     ]
 
@@ -147,13 +168,13 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
             resp = requests.get(rss_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
             root = ET.fromstring(resp.content)
             items = list(root.iter("item"))
-            print(f"Google News ({q}) -> status {resp.status_code}, {len(items)} notas encontradas")
+            print(f"Google News ({q}) -> status {resp.status_code}, {len(items)} notas")
 
             for item in items:
                 titulo = item.findtext("title") or ""
                 link_bruto = item.findtext("link") or ""
                 link_real = limpiar_url_google_news(link_bruto)
-                if not link_real.startswith("http") or link_real in urls_vistas:
+                if not link_real or link_real in urls_vistas:
                     continue
                 urls_vistas.add(link_real)
 
@@ -167,20 +188,34 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
         except Exception as e:
             print(f"Error leyendo Google News RSS ({q}): {e}")
 
-    # 2. DUCKDUCKGO WEB SEARCH (decodifica redirecciones y filtra URLs http válidas)
+    # 2. DUCKDUCKGO WEB SEARCH
     if incluir_ddg:
         try:
             with DDGS() as ddgs:
-                for r in ddgs.text(f'"{PERSONA}" Funes', region="ar-es", timelimit="w", max_results=25):
+                ddg_items = list(ddgs.text(f'"{PERSONA}" Funes', region="ar-es", timelimit="w", max_results=25))
+                print(f"DuckDuckGo -> {len(ddg_items)} resultados crudos")
+                for r in ddg_items:
+                    titulo_raw = r.get("title", "")
                     link_bruto = r.get("href", "")
                     link = limpiar_url_ddg(link_bruto)
-                    if not link.startswith("http") or link in urls_vistas:
+
+                    if link.startswith("http"):
+                        medio = extraer_medio(link, fallback=extraer_medio_titulo(titulo_raw))
+                    else:
+                        titular_base = titulo_raw.split(" - ")[0].strip()
+                        if not titular_base:
+                            continue
+                        medio = extraer_medio_titulo(titulo_raw)
+                        link = f"https://www.google.com/search?q={quote(titular_base)}"
+
+                    if link in urls_vistas:
                         continue
                     urls_vistas.add(link)
+
                     resultados.append({
-                        "medio": extraer_medio(link),
+                        "medio": medio,
                         "url": link,
-                        "texto": f"{r.get('title', '')} - {r.get('body', '')}"
+                        "texto": f"{titulo_raw} - {r.get('body', '')}"
                     })
         except Exception as e:
             print(f"Aviso DuckDuckGo: {e}")
