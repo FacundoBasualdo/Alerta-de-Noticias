@@ -82,19 +82,34 @@ def enviar_telegram(medio: str, titulo: str, url: str, eval_ia: EvaluacionNotici
     medio_safe = html.escape(medio)
     titulo_safe = html.escape(titulo)
     exp_safe = html.escape(eval_ia.explicacion)
+    url_limpia = (url or "").strip()
+
+    if url_limpia.startswith("http"):
+        url_safe = html.escape(url_limpia, quote=True)
+        bloque_enlace = f'🔗 <a href="{url_safe}">Leer nota completa</a>\n<code>{html.escape(url_limpia)}</code>'
+    else:
+        bloque_enlace = "⚠️ <i>Enlace no disponible</i>"
 
     mensaje = (
         f"<b>{icono}</b> (Riesgo: {eval_ia.nivel_riesgo}/10)\n\n"
         f"📌 <b>Medio:</b> {medio_safe}\n"
         f"📝 <b>Titular:</b> {titulo_safe}\n\n"
         f"🤖 <b>Análisis:</b> {exp_safe}\n"
-        f'🔗 <a href="{url}">Leer nota completa</a>'
+        f"{bloque_enlace}"
     )
-    requests.post(
+
+    resp = requests.post(
         f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
-        json={"chat_id": TG_CHAT_ID, "text": mensaje, "parse_mode": "HTML", "disable_web_page_preview": False},
+        json={
+            "chat_id": TG_CHAT_ID,
+            "text": mensaje,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": False
+        },
         timeout=10
     )
+    if resp.status_code != 200:
+        print(f"Error enviando a Telegram ({resp.status_code}): {resp.text}")
 
 def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
     resultados = []
