@@ -220,7 +220,6 @@ def enviar_telegram(medio: str, titulo: str, url: str, eval_ia: EvaluacionNotici
             time.sleep(espera)
 
     return False
-
 def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
     resultados = []
     urls_vistas = set()
@@ -252,7 +251,7 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
                 titulo_raw = item.findtext("title") or ""
                 link_bruto = item.findtext("link") or ""
                 link_real = limpiar_url_google_news(link_bruto)
-                if not link_real or not link_real.startswith("http") or "news.google.com" in link_real:
+                if not link_real or not link_real.startswith("http"):
                     continue
 
                 url_canon = normalizar_url(link_real)
@@ -335,9 +334,10 @@ def analizar_noticia(texto: str) -> EvaluacionNoticia:
     "{texto}"
 
     REGLAS ESTRICTAS DE FILTRADO:
-    1. Marca es_sobre_la_persona = True ÚNICAMENTE si el contenido nombra o hace referencia directa a Rolvíder "Roly" Santacroce o al intendente de Funes (aunque la noticia trate sobre Rosario, Santa Fe, política provincial/nacional o un evento fuera de Funes).
+    1. Marca es_sobre_la_persona = True ÚNICAMENTE si el contenido nombra o hace referencia directa a Roly Santacroce o al intendente de Funes (aunque la noticia trate sobre Rosario, Santa Fe, política provincial/nacional o un evento fuera de Funes).
     2. Marca es_sobre_la_persona = False si es una noticia general sobre la ciudad de Funes, su municipalidad o terceros donde NO se nombra ni se habla de Santacroce/Roly/intendente, o si se trata de un homónimo.
     3. Resume brevemente de qué habla y clasifica si dice algo falso respecto a los hechos verificados, si lanza acusaciones sin pruebas, si es crítica periodística o si es una nota/posteo informativo o positivo.
+    4. Si el titular trata sobre un tema general (ej. búsqueda laboral, clima, avisos) y la mención a Santacroce aparece solo como una "nota relacionada" o pie de página sin vínculo con el titular principal, marca es_sobre_la_persona = False.
     """
 
     for intento in range(3):
@@ -402,7 +402,9 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
                 ya_existentes += 1
                 continue
 
-            if not menciona_objetivo(item["texto"]):
+            es_red_social = any(r in item["medio"].lower() for r in ["instagram", "facebook", "x (", "twitter", "tiktok"])
+            texto_a_validar = item["texto"] if es_red_social else item["titulo"]
+            if not menciona_objetivo(texto_a_validar):
                 continue
 
             eval_ia = analizar_noticia(item["texto"])
