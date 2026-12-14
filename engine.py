@@ -3,7 +3,7 @@ import time
 import html
 import hashlib
 import xml.etree.ElementTree as ET
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, parse_qs, urlsplit, urlunsplit
 from datetime import datetime, timezone
 from typing import Literal
 import requests
@@ -65,6 +65,16 @@ def extraer_medio(url: str, fallback: str = "Web") -> str:
     if dominio.startswith("www."):
         dominio = dominio[4:]
     return dominio if dominio and "." in dominio else fallback
+
+def limpiar_url_ddg(url: str) -> str:
+    url = (url or "").strip()
+    if url.startswith("//"):
+        url = "https:" + url
+    if "duckduckgo.com/l/" in url or "uddg=" in url:
+        qs = parse_qs(urlsplit(url).query)
+        if "uddg" in qs and qs["uddg"]:
+            return unquote(qs["uddg"][0])
+    return url
 
 def limpiar_url_google_news(url: str) -> str:
     if "news.google.com" not in url:
@@ -143,7 +153,7 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
                 titulo = item.findtext("title") or ""
                 link_bruto = item.findtext("link") or ""
                 link_real = limpiar_url_google_news(link_bruto)
-                if link_real in urls_vistas:
+                if not link_real.startswith("http") or link_real in urls_vistas:
                     continue
                 urls_vistas.add(link_real)
 
@@ -157,13 +167,14 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
         except Exception as e:
             print(f"Error leyendo Google News RSS ({q}): {e}")
 
-    # 2. DUCKDUCKGO WEB SEARCH (consulta simple sin paréntesis)
+    # 2. DUCKDUCKGO WEB SEARCH (decodifica redirecciones y filtra URLs http válidas)
     if incluir_ddg:
         try:
             with DDGS() as ddgs:
                 for r in ddgs.text(f'"{PERSONA}" Funes', region="ar-es", timelimit="w", max_results=25):
-                    link = r.get("href", "")
-                    if not link or link in urls_vistas:
+                    link_bruto = r.get("href", "")
+                    link = limpiar_url_ddg(link_bruto)
+                    if not link.startswith("http") or link in urls_vistas:
                         continue
                     urls_vistas.add(link)
                     resultados.append({
@@ -175,7 +186,6 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
             print(f"Aviso DuckDuckGo: {e}")
 
     return resultados
-
 
 def analizar_noticia(texto: str) -> EvaluacionNoticia:
     client = genai.Client(api_key=GEMINI_KEY)
