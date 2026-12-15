@@ -272,23 +272,31 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
     resultados = []
     urls_vistas = set()
 
-    # 1. GOOGLE NEWS RSS (1 sola consulta unificada para evitar status 429)
-    q_unica = f'("{PERSONA}" OR "{PERSONA_COMPLETA}" OR ("Santacroce" AND ("Funes" OR "intendente"))) when:1d'
+    # 1. GOOGLE NEWS RSS (2 consultas con pausa de 4s para cubrir menciones directas y política de Funes)
+    consultas_gnews = [
+        f'("{PERSONA}" OR "{PERSONA_COMPLETA}" OR "Santacroce" OR ("intendente" AND "Funes")) when:1d',
+        '"Funes" ("Pullaro" OR "municipio" OR "municipalidad" OR "concejo" OR "obras" OR "Rosario") when:1d'
+    ]
+
     headers_gnews = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "Accept-Language": "es-AR,es;q=0.9"
     }
 
-    try:
-        rss_query = quote(q_unica, safe="")
-        rss_url = f"https://news.google.com/rss/search?q={rss_query}&hl=es-419&gl=AR&ceid=AR:es-419"
-        resp = requests.get(rss_url, headers=headers_gnews, timeout=15)
-        if b"<rss" not in resp.content and b"<feed" not in resp.content:
-            print(f"Aviso Google News: sin XML (status {resp.status_code})")
-        else:
+    for idx, q in enumerate(consultas_gnews):
+        if idx > 0:
+            time.sleep(4.0)
+        try:
+            rss_query = quote(q, safe="")
+            rss_url = f"https://news.google.com/rss/search?q={rss_query}&hl=es-419&gl=AR&ceid=AR:es-419"
+            resp = requests.get(rss_url, headers=headers_gnews, timeout=15)
+            if b"<rss" not in resp.content and b"<feed" not in resp.content:
+                print(f"Aviso Google News (consulta {idx + 1}): sin XML (status {resp.status_code})")
+                continue
+
             root = ET.fromstring(resp.content)
             items = list(root.iter("item"))
-            print(f"Google News -> {len(items)} notas")
+            print(f"Google News (consulta {idx + 1}) -> {len(items)} notas")
 
             for item in items:
                 titulo_raw = item.findtext("title") or ""
@@ -312,8 +320,8 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
                     "titulo": titular_limpio,
                     "texto": titular_limpio
                 })
-    except Exception as e:
-        print(f"Aviso Google News RSS: {e}")
+        except Exception as e:
+            print(f"Aviso Google News RSS (consulta {idx + 1}): {e}")
 
     # 2. GOOGLE ALERTS RSS (Redes sociales: Instagram, Facebook, X y menciones web)
     for feed_url in FEEDS_GOOGLE_ALERTS:
@@ -369,6 +377,7 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
             print(f"Aviso Google Alerts RSS: {e}")
 
     return resultados
+
 
 def analizar_noticia(texto: str) -> EvaluacionNoticia:
     client = genai.Client(api_key=GEMINI_KEY)
