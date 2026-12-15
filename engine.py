@@ -389,11 +389,10 @@ def analizar_noticia(texto: str) -> EvaluacionNoticia:
     3. Resume brevemente de qué habla la nota (aclarando si menciona a Santacroce o si es contexto político/de gestión de Funes) y clasifica su veredicto y nivel de riesgo.
     """
 
-    modelos = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"]
-    for intento, modelo_actual in enumerate(modelos):
+    for intento in range(3):
         try:
             resp = client.models.generate_content(
-                model=modelo_actual,
+                model="gemini-3.5-flash-lite",
                 contents=prompt,
                 config={
                     "response_mime_type": "application/json",
@@ -403,17 +402,18 @@ def analizar_noticia(texto: str) -> EvaluacionNoticia:
             time.sleep(PAUSA_IA)
             return EvaluacionNoticia.model_validate_json(resp.text)
         except Exception as e:
-            espera = 2 * (intento + 1)
-            print(f"Reintento IA con {modelo_actual} ({intento + 1}/3) en {espera}s ({e})...")
+            espera = 4 * (intento + 1)
+            print(f"Reintento IA {intento + 1}/3 en {espera}s ({e})...")
             time.sleep(espera)
 
     return EvaluacionNoticia(
-        es_sobre_la_persona=True,
+        es_sobre_la_persona=False,
         veredicto="VERDADERO_O_NEUTRO",
         afirmacion_falsa="",
-        explicacion="Mención detectada (análisis IA omitido por saturación temporal del servidor).",
-        nivel_riesgo=3
+        explicacion="Omitido por saturación temporal de IA.",
+        nivel_riesgo=1
     )
+
 
 def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
     db = SessionLocal()
