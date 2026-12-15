@@ -46,6 +46,7 @@ FEEDS_GOOGLE_ALERTS = [
 ]
 
 # Ritmo calibrado por servicio
+PAUSA_GNEWS = 3.0
 PAUSA_RSS = 1.2
 PAUSA_IA = 2.5
 PAUSA_TG = 1.2
@@ -220,25 +221,29 @@ def enviar_telegram(medio: str, titulo: str, url: str, eval_ia: EvaluacionNotici
             time.sleep(espera)
 
     return False
+
 def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
     resultados = []
     urls_vistas = set()
 
-    # 1. GOOGLE NEWS RSS (Portales de noticias - últimas 24 hs)
+    # 1. GOOGLE NEWS RSS (2 consultas combinadas con pausa de 3s para evitar status 429)
     consultas_gnews = [
-        f'"{PERSONA}" when:1d',
-        f'"{PERSONA_COMPLETA}" when:1d',
-        '"Santacroce" "intendente" when:1d',
-        '"Santacroce" "Funes" when:1d'
+        f'("{PERSONA}" OR "{PERSONA_COMPLETA}") when:1d',
+        '"Santacroce" ("Funes" OR "intendente") when:1d'
     ]
+
+    headers_gnews = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept-Language": "es-AR,es;q=0.9"
+    }
 
     for idx, q in enumerate(consultas_gnews):
         if idx > 0:
-            time.sleep(PAUSA_RSS)
+            time.sleep(PAUSA_GNEWS)
         try:
             rss_query = quote(q, safe="")
             rss_url = f"https://news.google.com/rss/search?q={rss_query}&hl=es-419&gl=AR&ceid=AR:es-419"
-            resp = requests.get(rss_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+            resp = requests.get(rss_url, headers=headers_gnews, timeout=15)
             if b"<rss" not in resp.content and b"<feed" not in resp.content:
                 print(f"Aviso Google News ({q}): sin XML (status {resp.status_code})")
                 continue
@@ -320,7 +325,6 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
             print(f"Aviso Google Alerts RSS: {e}")
 
     return resultados
-
 
 def analizar_noticia(texto: str) -> EvaluacionNoticia:
     client = genai.Client(api_key=GEMINI_KEY)
