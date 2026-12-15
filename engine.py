@@ -6,7 +6,7 @@ import hashlib
 import unicodedata
 import xml.etree.ElementTree as ET
 from urllib.parse import quote, unquote, parse_qs, urlsplit, urlunsplit
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Literal
 import requests
 import urllib3.util.connection
@@ -288,10 +288,21 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
             entries = [el for el in root.iter() if el.tag.endswith("entry") or el.tag.endswith("item")]
             print(f"Google Alerts RSS -> {len(entries)} menciones")
 
-            for entry in entries:
-                titulo_raw = ""
-                contenido_raw = ""
-                link_bruto = ""
+            fecha_raw = ""
+            for child in entry:
+                tag = child.tag.split("}")[-1]
+                if tag == "title":
+                    titulo_raw = child.text or ""
+                elif tag in ("content", "summary", "description"):
+                    contenido_raw = child.text or ""
+                elif tag == "link":
+                    link_bruto = child.attrib.get("href") or child.text or ""
+                elif tag in ("published", "updated"):
+                    fecha_raw = child.text or ""
+
+            if not es_publicacion_reciente(fecha_raw, f"{titulo_raw} {contenido_raw}", dias_max=7):
+                continue
+
 
                 for child in entry:
                     tag = child.tag.split("}")[-1]
@@ -443,3 +454,18 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
         "ya_en_bd": ya_existentes,
         "nuevos_guardados": nuevos
     }
+
+
+def es_publicacion_reciente(fecha_str: str, texto: str, dias_max: int = 7) -> bool:
+    if re.search(r"\b(2020|2021|2022|2023|2024|2025)\b", texto):
+        return False
+
+    if fecha_str:
+        try:
+            fecha_dt = datetime.fromisoformat(fecha_str.replace("Z", "+00:00"))
+            limite = datetime.now(timezone.utc) - timedelta(days=dias_max)
+            if fecha_dt < limite:
+                return False
+        except Exception:
+            pass
+    return True
