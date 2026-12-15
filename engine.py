@@ -421,7 +421,7 @@ def analizar_noticia(texto: str) -> EvaluacionNoticia:
 
     return EvaluacionNoticia(
         es_sobre_la_persona=False,
-        veredicto="VERDADERO_O_NEUTRO",
+        veredicto="ERROR_IA_TEMPORAL",
         afirmacion_falsa="",
         explicacion="Omitido por saturación temporal de IA.",
         nivel_riesgo=1
@@ -482,7 +482,24 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
             eval_ia = analizar_noticia(texto_completo)
             if not eval_ia.es_sobre_la_persona:
                 print(f"Descartado por IA: {item['titulo'][:65]}")
+                if eval_ia.veredicto != "ERROR_IA_TEMPORAL":
+                    db.add(Mencion(
+                        hash_unico=h,
+                        plataforma=item["medio"],
+                        autor=item["medio"],
+                        url_origen=url,
+                        texto=item["titulo"],
+                        veredicto="DESCARTADO",
+                        afirmacion_falsa="",
+                        explicacion_ia=eval_ia.explicacion,
+                        nivel_riesgo=0,
+                    ))
+                    db.commit()
+                    vistos_por_medio.add(clave_medio_titulo)
+                    if titulo_norm:
+                        titulos_vistos_global.add(titulo_norm)
                 continue
+
 
             if not enviar_telegram(item["medio"], item["titulo"], url, eval_ia):
                 continue
