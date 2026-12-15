@@ -83,7 +83,7 @@ class EvaluacionNoticia(BaseModel):
     es_sobre_la_persona: bool = Field(
         description="True si nombra, cita o hace referencia directa a Rolvíder 'Roly' Santacroce o al intendente de Funes en cualquier parte del artículo o publicación. False solo si no aparece o es un homónimo."
     )
-    veredicto: Literal["MENTIRA_DETECTADA", "SOSPECHOSO_SIN_PRUEBAS", "OPINION_CRITICA", "VERDADERO_O_NEUTRO"]
+    veredicto: Literal["MENTIRA_DETECTADA", "SOSPECHOSO_SIN_PRUEBAS", "OPINION_CRITICA", "VERDADERO_O_NEUTRO", "ERROR_IA_TEMPORAL"]
     afirmacion_falsa: str = Field(description="Cita de la falsedad o acusación sin sustento si existe; sino vacío.")
     explicacion: str = Field(description="Resumen breve de lo que dice la noticia o publicación sobre él y su tono.")
     nivel_riesgo: int = Field(description="Del 1 (nota neutral/positiva) al 10 (noticia falsa grave o escándalo).")
