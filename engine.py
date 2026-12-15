@@ -113,11 +113,22 @@ def limpiar_titulo_comparacion(titulo: str) -> str:
 
 def menciona_objetivo(texto: str) -> bool:
     t = quitar_acentos((texto or "").lower())
+    # 1. Mención directa a la persona o cargo
     if any(palabra in t for palabra in ["santacroce", "roly", "rolvider"]):
         return True
     if "intendente" in t and "funes" in t:
         return True
+    # 2. Notas de política, gestión, obras o economía sobre Funes (las filtra Gemini después)
+    palabras_gestion = [
+        "municipalidad", "municipio", "concejo", "concejales", "obra", "obras",
+        "pavimento", "tasa", "presupuesto", "pullaro", "provincia", "gobernador",
+        "departamento rosario", "gestion", "inversion", "cultura", "economia",
+        "seguridad", "policia", "transito", "salud", "escuela", "escuelas"
+    ]
+    if "funes" in t and any(p in t for p in palabras_gestion):
+        return True
     return False
+
 
 def es_publicacion_reciente(fecha_str: str, texto: str, dias_max: int = 7) -> bool:
     if re.search(r"\b(2020|2021|2022|2023|2024|2025)\b", texto):
@@ -371,9 +382,11 @@ def analizar_noticia(texto: str) -> EvaluacionNoticia:
     "{texto}"
 
     REGLAS ESTRICTAS DE FILTRADO:
-    1. Marca es_sobre_la_persona = True si el titular O el cuerpo del artículo/publicación nombra, cita o hace referencia directa a Roly Santacroce o al intendente de Funes (sin importar si aparece en el título o recién en los párrafos internos).
-    2. Marca es_sobre_la_persona = False únicamente si NO se lo nombra ni se habla de él en todo el texto proporcionado, o si se trata de un homónimo.
-    3. Resume brevemente qué dice la nota específicamente respecto a él y clasifica si dice algo falso respecto a los hechos verificados, si lanza acusaciones sin pruebas, si es crítica periodística o si es una nota/posteo informativo o positivo.
+    1. Marca es_sobre_la_persona = True si:
+       a) Nombra, cita o hace referencia directa a Roly Santacroce o al intendente de Funes (en título o cuerpo).
+       b) O es una noticia de POLÍTICA, GESTIÓN MUNICIPAL, OBRAS PÚBLICAS, ECONOMÍA LOCAL O PROVINCIAL (ej. anuncios de Pullaro, Provincia, Concejo, obras en escuelas o impacto económico municipal) que involucre a la ciudad de Funes o al departamento Rosario, aunque no mencione su apellido.
+    2. Marca es_sobre_la_persona = False si es una nota social, deportiva/amateur, policial común (robos o conflictos privados), eventos privados (yoga, ferias comerciales sin marco municipal), inmobiliaria privada o noticias donde Funes ni la gestión política tengan relevancia.
+    3. Resume brevemente de qué habla la nota (aclarando si menciona a Santacroce o si es contexto político/de gestión de Funes) y clasifica su veredicto y nivel de riesgo.
     """
 
     for intento in range(3):
