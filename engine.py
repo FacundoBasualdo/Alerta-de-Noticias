@@ -46,7 +46,6 @@ FEEDS_GOOGLE_ALERTS = [
 ]
 
 # Ritmo calibrado por servicio
-PAUSA_GNEWS = 3.0
 PAUSA_RSS = 1.2
 PAUSA_IA = 2.5
 PAUSA_TG = 1.2
@@ -118,6 +117,19 @@ def menciona_objetivo(texto: str) -> bool:
     if "intendente" in t and "funes" in t:
         return True
     return False
+
+def es_publicacion_reciente(fecha_str: str, texto: str, dias_max: int = 7) -> bool:
+    if re.search(r"\b(2020|2021|2022|2023|2024|2025)\b", texto):
+        return False
+    if fecha_str:
+        try:
+            fecha_dt = datetime.fromisoformat(fecha_str.replace("Z", "+00:00"))
+            limite = datetime.now(timezone.utc) - timedelta(days=dias_max)
+            if fecha_dt < limite:
+                return False
+        except Exception:
+            pass
+    return True
 
 def normalizar_url(url: str) -> str:
     partes = urlsplit(url.strip())
@@ -226,31 +238,23 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
     resultados = []
     urls_vistas = set()
 
-    # 1. GOOGLE NEWS RSS (2 consultas combinadas con pausa de 3s para evitar status 429)
-    consultas_gnews = [
-        f'("{PERSONA}" OR "{PERSONA_COMPLETA}") when:1d',
-        '"Santacroce" ("Funes" OR "intendente") when:1d'
-    ]
-
+    # 1. GOOGLE NEWS RSS (1 sola consulta unificada para evitar status 429)
+    q_unica = f'("{PERSONA}" OR "{PERSONA_COMPLETA}" OR ("Santacroce" AND ("Funes" OR "intendente"))) when:1d'
     headers_gnews = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "Accept-Language": "es-AR,es;q=0.9"
     }
 
-    for idx, q in enumerate(consultas_gnews):
-        if idx > 0:
-            time.sleep(PAUSA_GNEWS)
-        try:
-            rss_query = quote(q, safe="")
-            rss_url = f"https://news.google.com/rss/search?q={rss_query}&hl=es-419&gl=AR&ceid=AR:es-419"
-            resp = requests.get(rss_url, headers=headers_gnews, timeout=15)
-            if b"<rss" not in resp.content and b"<feed" not in resp.content:
-                print(f"Aviso Google News ({q}): sin XML (status {resp.status_code})")
-                continue
-
+    try:
+        rss_query = quote(q_unica, safe="")
+        rss_url = f"https://news.google.com/rss/search?q={rss_query}&hl=es-419&gl=AR&ceid=AR:es-419"
+        resp = requests.get(rss_url, headers=headers_gnews, timeout=15)
+        if b"<rss" not in resp.content and b"<feed" not in resp.content:
+            print(f"Aviso Google News: sin XML (status {resp.status_code})")
+        else:
             root = ET.fromstring(resp.content)
             items = list(root.iter("item"))
-            print(f"Google News ({q}) -> {len(items)} notas")
+            print(f"Google News -> {len(items)} notas")
 
             for item in items:
                 titulo_raw = item.findtext("title") or ""
@@ -274,8 +278,8 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
                     "titulo": titular_limpio,
                     "texto": titular_limpio
                 })
-        except Exception as e:
-            print(f"Aviso Google News RSS ({q}): {e}")
+    except Exception as e:
+        print(f"Aviso Google News RSS: {e}")
 
     # 2. GOOGLE ALERTS RSS (Redes sociales: Instagram, Facebook, X y menciones web)
     for feed_url in FEEDS_GOOGLE_ALERTS:
@@ -288,21 +292,11 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
             entries = [el for el in root.iter() if el.tag.endswith("entry") or el.tag.endswith("item")]
             print(f"Google Alerts RSS -> {len(entries)} menciones")
 
-            fecha_raw = ""
-            for child in entry:
-                tag = child.tag.split("}")[-1]
-                if tag == "title":
-                    titulo_raw = child.text or ""
-                elif tag in ("content", "summary", "description"):
-                    contenido_raw = child.text or ""
-                elif tag == "link":
-                    link_bruto = child.attrib.get("href") or child.text or ""
-                elif tag in ("published", "updated"):
-                    fecha_raw = child.text or ""
-
-            if not es_publicacion_reciente(fecha_raw, f"{titulo_raw} {contenido_raw}", dias_max=7):
-                continue
-
+            for entry in entries:
+                titulo_raw = ""
+                contenido_raw = ""
+                link_bruto = ""
+                fecha_raw = ""
 
                 for child in entry:
                     tag = child.tag.split("}")[-1]
@@ -312,6 +306,11 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
                         contenido_raw = child.text or ""
                     elif tag == "link":
                         link_bruto = child.attrib.get("href") or child.text or ""
+                    elif tag in ("published", "updated"):
+                        fecha_raw = child.text or ""
+
+                if not es_publicacion_reciente(fecha_raw, f"{titulo_raw} {contenido_raw}", dias_max=7):
+                    continue
 
                 link_real = limpiar_url_google_alert(link_bruto)
                 if not link_real.startswith("http") or "google.com" in link_real:
@@ -454,18 +453,3 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
         "ya_en_bd": ya_existentes,
         "nuevos_guardados": nuevos
     }
-
-
-def es_publicacion_reciente(fecha_str: str, texto: str, dias_max: int = 7) -> bool:
-    if re.search(r"\b(2020|2021|2022|2023|2024|2025)\b", texto):
-        return False
-
-    if fecha_str:
-        try:
-            fecha_dt = datetime.fromisoformat(fecha_str.replace("Z", "+00:00"))
-            limite = datetime.now(timezone.utc) - timedelta(days=dias_max)
-            if fecha_dt < limite:
-                return False
-        except Exception:
-            pass
-    return True
