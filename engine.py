@@ -111,14 +111,18 @@ def limpiar_titulo_comparacion(titulo: str) -> str:
     base = re.sub(r"[^a-z0-9\s]", "", base)
     return " ".join(base.split())
 
+def normalizar_medio_comparacion(medio: str) -> str:
+    m = quitar_acentos((medio or "").lower().strip())
+    m = re.sub(r"\.(com|net|org|gov|gob|edu|info|ar|tv|fm)(\.[a-z]{2})?$", "", m)
+    m = re.sub(r"[^a-z0-9]", "", m)
+    return m
+
 def menciona_objetivo(texto: str) -> bool:
     t = quitar_acentos((texto or "").lower())
-    # 1. Mención directa a la persona o cargo
     if any(palabra in t for palabra in ["santacroce", "roly", "rolvider"]):
         return True
     if "intendente" in t and "funes" in t:
         return True
-    # 2. Notas de política, gestión, obras o economía sobre Funes (las filtra Gemini después)
     palabras_gestion = [
         "municipalidad", "municipio", "concejo", "concejales", "obra", "obras",
         "pavimento", "tasa", "presupuesto", "pullaro", "provincia", "gobernador",
@@ -430,10 +434,15 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
     nuevos = 0
     ya_existentes = 0
 
-    ultimas = db.query(Mencion).order_by(Mencion.id.desc()).limit(100).all()
+    ultimas = db.query(Mencion).order_by(Mencion.id.desc()).limit(200).all()
     vistos_por_medio = {
-        ((m.plataforma or "").lower().strip(), limpiar_titulo_comparacion(m.texto or ""))
+        (normalizar_medio_comparacion(m.plataforma or ""), limpiar_titulo_comparacion(m.texto or ""))
         for m in ultimas
+    }
+    titulos_vistos_global = {
+        limpiar_titulo_comparacion(m.texto or "")
+        for m in ultimas
+        if limpiar_titulo_comparacion(m.texto or "")
     }
 
     for item in noticias:
@@ -453,11 +462,12 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
                 ya_existentes += 1
                 continue
 
+            titulo_norm = limpiar_titulo_comparacion(item["titulo"])
             clave_medio_titulo = (
-                item["medio"].lower().strip(),
-                limpiar_titulo_comparacion(item["titulo"])
+                normalizar_medio_comparacion(item["medio"]),
+                titulo_norm
             )
-            if clave_medio_titulo[1] and clave_medio_titulo in vistos_por_medio:
+            if titulo_norm and (clave_medio_titulo in vistos_por_medio or titulo_norm in titulos_vistos_global):
                 ya_existentes += 1
                 continue
 
@@ -491,6 +501,8 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
             db.add(registro)
             db.commit()
             vistos_por_medio.add(clave_medio_titulo)
+            if titulo_norm:
+                titulos_vistos_global.add(titulo_norm)
             nuevos += 1
         except Exception as e:
             db.rollback()
