@@ -10,6 +10,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Literal
 import requests
 import urllib3.util.connection
+import trafilatura
 from dotenv import load_dotenv
 from googlenewsdecoder import gnewsdecoder
 from google import genai
@@ -80,11 +81,11 @@ Base.metadata.create_all(bind=engine)
 
 class EvaluacionNoticia(BaseModel):
     es_sobre_la_persona: bool = Field(
-        description="True SOLO si nombra o hace referencia directa a Rolvíder 'Roly' Santacroce o al intendente de Funes. False si es una nota general de Funes donde no lo nombran o si es homónimo."
+        description="True si nombra, cita o hace referencia directa a Rolvíder 'Roly' Santacroce o al intendente de Funes en cualquier parte del artículo o publicación. False solo si no aparece o es un homónimo."
     )
     veredicto: Literal["MENTIRA_DETECTADA", "SOSPECHOSO_SIN_PRUEBAS", "OPINION_CRITICA", "VERDADERO_O_NEUTRO"]
     afirmacion_falsa: str = Field(description="Cita de la falsedad o acusación sin sustento si existe; sino vacío.")
-    explicacion: str = Field(description="Resumen breve de lo que dice la noticia o publicación y su tono.")
+    explicacion: str = Field(description="Resumen breve de lo que dice la noticia o publicación sobre él y su tono.")
     nivel_riesgo: int = Field(description="Del 1 (nota neutral/positiva) al 10 (noticia falsa grave o escándalo).")
 
 def quitar_acentos(texto: str) -> str:
@@ -130,6 +131,28 @@ def es_publicacion_reciente(fecha_str: str, texto: str, dias_max: int = 7) -> bo
         except Exception:
             pass
     return True
+
+def extraer_cuerpo_articulo(url: str) -> str:
+    """Descarga y extrae SOLO el cuerpo principal de la noticia, ignorando barras laterales y notas relacionadas."""
+    if not url or not url.startswith("http"):
+        return ""
+    # No intenta raspar redes sociales cerradas (ya traen su texto en el snippet)
+    if any(dom in url.lower() for dom in ["instagram.com", "facebook.com", "x.com", "twitter.com", "tiktok.com"]):
+        return ""
+    try:
+        descargado = trafilatura.fetch_url(url)
+        if descargado:
+            texto_limpio = trafilatura.extract(
+                descargado,
+                include_comments=False,
+                include_tables=False,
+                no_fallback=False
+            )
+            if texto_limpio:
+                return " ".join(texto_limpio.split())[:3500]
+    except Exception:
+        pass
+    return ""
 
 def normalizar_url(url: str) -> str:
     partes = urlsplit(url.strip())
@@ -348,10 +371,9 @@ def analizar_noticia(texto: str) -> EvaluacionNoticia:
     "{texto}"
 
     REGLAS ESTRICTAS DE FILTRADO:
-    1. Marca es_sobre_la_persona = True ÚNICAMENTE si el contenido nombra o hace referencia directa a Roly Santacroce o al intendente de Funes (aunque la noticia trate sobre Rosario, Santa Fe, política provincial/nacional o un evento fuera de Funes).
-    2. Marca es_sobre_la_persona = False si es una noticia general sobre la ciudad de Funes, su municipalidad o terceros donde NO se nombra ni se habla de Santacroce/Roly/intendente, o si se trata de un homónimo.
-    3. Resume brevemente de qué habla y clasifica si dice algo falso respecto a los hechos verificados, si lanza acusaciones sin pruebas, si es crítica periodística o si es una nota/posteo informativo o positivo.
-    4. Si el titular trata sobre un tema general (ej. búsqueda laboral, clima, avisos) y la mención a Santacroce aparece solo como una "nota relacionada" o pie de página sin vínculo con el titular principal, marca es_sobre_la_persona = False.
+    1. Marca es_sobre_la_persona = True si el titular O el cuerpo del artículo/publicación nombra, cita o hace referencia directa a Roly Santacroce o al intendente de Funes (sin importar si aparece en el título o recién en los párrafos internos).
+    2. Marca es_sobre_la_persona = False únicamente si NO se lo nombra ni se habla de él en todo el texto proporcionado, o si se trata de un homónimo.
+    3. Resume brevemente qué dice la nota específicamente respecto a él y clasifica si dice algo falso respecto a los hechos verificados, si lanza acusaciones sin pruebas, si es crítica periodística o si es una nota/posteo informativo o positivo.
     """
 
     for intento in range(3):
@@ -416,13 +438,17 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
                 ya_existentes += 1
                 continue
 
-            es_red_social = any(r in item["medio"].lower() for r in ["instagram", "facebook", "x (", "twitter", "tiktok"])
-            texto_a_validar = item["texto"] if es_red_social else item["titulo"]
-            if not menciona_objetivo(texto_a_validar):
+            # Extrae el cuerpo limpio del artículo web para detectar menciones internas aunque no esté en el título
+            cuerpo_articulo = extraer_cuerpo_articulo(url)
+            texto_completo = f"TITULAR: {item['titulo']}\nCUERPO: {cuerpo_articulo or item['texto']}"
+
+            if not menciona_objetivo(texto_completo):
+                print(f"Descartado (no aparece ni en título ni en cuerpo): {item['titulo'][:65]}")
                 continue
 
-            eval_ia = analizar_noticia(item["texto"])
+            eval_ia = analizar_noticia(texto_completo)
             if not eval_ia.es_sobre_la_persona:
+                print(f"Descartado por IA: {item['titulo'][:65]}")
                 continue
 
             if not enviar_telegram(item["medio"], item["titulo"], url, eval_ia):
