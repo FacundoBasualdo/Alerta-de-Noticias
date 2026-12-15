@@ -9,3 +9,4 @@ ddgs
 googlenewsdecoder
 psycopg2-binary
 psycopg[binary]
+trafilatura
