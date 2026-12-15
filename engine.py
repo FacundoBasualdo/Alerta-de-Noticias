@@ -389,10 +389,11 @@ def analizar_noticia(texto: str) -> EvaluacionNoticia:
     3. Resume brevemente de qué habla la nota (aclarando si menciona a Santacroce o si es contexto político/de gestión de Funes) y clasifica su veredicto y nivel de riesgo.
     """
 
-    for intento in range(3):
+    modelos = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"]
+    for intento, modelo_actual in enumerate(modelos):
         try:
             resp = client.models.generate_content(
-                model="gemini-3.5-flash-lite",
+                model=modelo_actual,
                 contents=prompt,
                 config={
                     "response_mime_type": "application/json",
@@ -402,8 +403,8 @@ def analizar_noticia(texto: str) -> EvaluacionNoticia:
             time.sleep(PAUSA_IA)
             return EvaluacionNoticia.model_validate_json(resp.text)
         except Exception as e:
-            espera = 4 * (intento + 1)
-            print(f"Reintento IA {intento + 1}/3 en {espera}s ({e})...")
+            espera = 2 * (intento + 1)
+            print(f"Reintento IA con {modelo_actual} ({intento + 1}/3) en {espera}s ({e})...")
             time.sleep(espera)
 
     return EvaluacionNoticia(
