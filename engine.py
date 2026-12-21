@@ -314,7 +314,7 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
     urls_vistas = set()
 
     consultas_gnews = [
-        f'("{PERSONA}" OR "{PERSONA_COMPLETA}" OR "Santacroce" OR ("intendente" AND "Funes")) when:4d',
+        f'("{PERSONA}" OR "{PERSONA_COMPLETA}" OR "Santacroce" OR ("intendente" AND "Funes")) when:2d',
         '"Funes" ("municipio" OR "municipalidad" OR "concejo" OR "intendente" OR "gobernador") when:1d'
     ]
 
