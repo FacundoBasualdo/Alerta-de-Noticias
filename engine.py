@@ -44,6 +44,14 @@ FEEDS_GOOGLE_ALERTS = [
     "https://www.google.com/alerts/feeds/09485789179549230327/14413422885272173825",
     "https://www.google.com/alerts/feeds/09485789179549230327/2698461370424703263",
     "https://www.google.com/alerts/feeds/09485789179549230327/6149125383188130452",
+    "https://www.google.com/alerts/feeds/09485789179549230327/10666290433728375399",
+    "https://www.google.com/alerts/feeds/09485789179549230327/8572294720270337294",
+    "https://www.google.com/alerts/feeds/09485789179549230327/15399095239352019095",
+    "https://www.google.com/alerts/feeds/09485789179549230327/15686440354453073314",
+    "https://www.google.com/alerts/feeds/09485789179549230327/3596750576296915219",
+    "https://www.google.com/alerts/feeds/09485789179549230327/17501679363255305384",
+    "https://www.google.com/alerts/feeds/09485789179549230327/8566557867162094672",
+    "https://www.google.com/alerts/feeds/09485789179549230327/1799624519822729966",
 ]
 
 # Ritmo calibrado por servicio
