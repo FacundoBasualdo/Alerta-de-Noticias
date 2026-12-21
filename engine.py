@@ -39,6 +39,21 @@ HECHOS_VERIFICADOS = (os.getenv("HECHOS_VERIFICADOS") or "").strip()
 TG_TOKEN = limpiar_env("TELEGRAM_BOT_TOKEN")
 TG_CHAT_ID = limpiar_env("TELEGRAM_CHAT_ID")
 
+FEEDS_RSS_DIRECTOS = [
+    "https://www.infobae.com/arc/outboundfeeds/rss/category/politica/",
+    "https://www.clarin.com/rss/politica/",
+    "https://www.clarin.com/rss/lo-ultimo/", 
+    "https://www.lanacion.com.ar/arc/outboundfeeds/rss/?outputType=xml",
+    "https://www.pagina12.com.ar/arc/outboundfeeds/rss/secciones/el-pais/notas",
+    "https://www.pagina12.com.ar/arc/outboundfeeds/rss/suplementos/rosario12/notas",
+    "https://www.perfil.com/feed",
+    "https://tn.com.ar/rss.xml",
+    "https://www.lacapital.com.ar/rss",
+    "https://www.rosario3.com/feed",
+    "https://www.ellitoral.com/rss",
+]
+
+
 FEEDS_GOOGLE_ALERTS = [
     "https://www.google.com/alerts/feeds/09485789179549230327/14233826347332974601",
     "https://www.google.com/alerts/feeds/09485789179549230327/14413422885272173825",
@@ -401,6 +416,36 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
                 })
         except Exception as e:
             print(f"Aviso Google Alerts RSS: {e}")
+
+        # 3. RSS DIRECTOS DE MEDIOS (saltea el filtro de relevancia de Google y revisa el cuerpo completo)
+    for feed_url in FEEDS_RSS_DIRECTOS:
+        time.sleep(PAUSA_RSS)
+        try:
+            resp = requests.get(feed_url, headers=headers_gnews, timeout=15)
+            root = ET.fromstring(resp.content)
+            items = list(root.iter("item"))
+            print(f"RSS Directo ({extraer_medio(feed_url)}) -> {len(items)} notas")
+
+            for item in items:
+                titulo_raw = item.findtext("title") or ""
+                link_real = (item.findtext("link") or "").strip()
+                if not link_real.startswith("http"):
+                    continue
+
+                url_canon = normalizar_url(link_real)
+                if url_canon in urls_vistas:
+                    continue
+                urls_vistas.add(url_canon)
+
+                titular_limpio = extraer_titular_limpio(titulo_raw)
+                resultados.append({
+                    "medio": extraer_medio(link_real),
+                    "url": link_real,
+                    "titulo": titular_limpio,
+                    "texto": titular_limpio
+                })
+        except Exception as e:
+            print(f"Aviso RSS Directo ({feed_url}): {e}")
 
     return resultados
 
