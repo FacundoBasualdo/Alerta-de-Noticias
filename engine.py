@@ -164,10 +164,24 @@ def extraer_cuerpo_articulo(url: str) -> str:
                 no_fallback=False
             )
             if texto_limpio:
-                return " ".join(texto_limpio.split())[:3500]
+                return " ".join(texto_limpio.split())[:20000]
     except Exception:
         pass
     return ""
+
+def extraer_fragmento_relevante(texto: str, ventana: int = 1200) -> str:
+    """Si la nota es muy larga, recorta el texto alrededor de donde aparece el objetivo."""
+    if len(texto) <= 3500:
+        return texto
+    t_norm = quitar_acentos(texto.lower())
+    for clave in ["santacroce", "roly", "rolvider", "intendente de funes", "funes"]:
+        pos = t_norm.find(clave)
+        if pos != -1:
+            inicio = max(0, pos - ventana)
+            fin = min(len(texto), pos + ventana)
+            return texto[inicio:fin]
+    return texto[:3500]
+
 
 def normalizar_url(url: str) -> str:
     partes = urlsplit(url.strip())
@@ -278,8 +292,8 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
 
     # 1. GOOGLE NEWS RSS (2 consultas con pausa de 4s para cubrir menciones directas y política de Funes)
     consultas_gnews = [
-        f'("{PERSONA}" OR "{PERSONA_COMPLETA}" OR "Santacroce" OR ("intendente" AND "Funes")) when:1d',
-        '"Funes" ("Pullaro" OR "municipio" OR "municipalidad" OR "concejo" OR "obras" OR "Rosario") when:1d'
+        f'("{PERSONA}" OR "{PERSONA_COMPLETA}" OR "Santacroce" OR ("intendente" AND "Funes")) when:3d',
+        '"Funes" ("Gobernador" OR "municipio" OR "municipalidad" OR "concejo" OR "obras" OR "Rosario" OR "Santacroce" OR "intendente") when:1d'
     ]
 
     headers_gnews = {
@@ -471,15 +485,17 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
                 ya_existentes += 1
                 continue
 
-            # Extrae el cuerpo limpio del artículo web para detectar menciones internas aunque no esté en el título
             cuerpo_articulo = extraer_cuerpo_articulo(url)
-            texto_completo = f"TITULAR: {item['titulo']}\nCUERPO: {cuerpo_articulo or item['texto']}"
+            contenido_base = cuerpo_articulo or item["texto"]
+            texto_para_buscar = f"TITULAR: {item['titulo']}\nCUERPO: {contenido_base}"
 
-            if not menciona_objetivo(texto_completo):
+            if not menciona_objetivo(texto_para_buscar):
                 print(f"Descartado (no aparece ni en título ni en cuerpo): {item['titulo'][:65]}")
                 continue
 
-            eval_ia = analizar_noticia(texto_completo)
+            texto_para_ia = f"TITULAR: {item['titulo']}\nFRAGMENTO: {extraer_fragmento_relevante(contenido_base)}"
+            eval_ia = analizar_noticia(texto_para_ia)
+
             if not eval_ia.es_sobre_la_persona:
                 print(f"Descartado por IA: {item['titulo'][:65]}")
                 if eval_ia.veredicto != "ERROR_IA_TEMPORAL":
@@ -499,7 +515,6 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
                     if titulo_norm:
                         titulos_vistos_global.add(titulo_norm)
                 continue
-
 
             if not enviar_telegram(item["medio"], item["titulo"], url, eval_ia):
                 continue
