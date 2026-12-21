@@ -48,9 +48,9 @@ FEEDS_RSS_DIRECTOS = [
     "https://www.pagina12.com.ar/arc/outboundfeeds/rss/suplementos/rosario12/notas",
     "https://www.perfil.com/feed",
     "https://tn.com.ar/rss.xml",
-    "https://www.lacapital.com.ar/rss",
-    "https://www.rosario3.com/feed",
-    "https://www.ellitoral.com/rss",
+    "https://news.google.com/rss/search?q=site:lacapital.com.ar+when:2d&hl=es-419&gl=AR&ceid=AR:es-419",
+    "https://news.google.com/rss/search?q=site:rosario3.com+when:2d&hl=es-419&gl=AR&ceid=AR:es-419",
+    "https://news.google.com/rss/search?q=site:ellitoral.com+when:2d&hl=es-419&gl=AR&ceid=AR:es-419",
 ]
 
 
@@ -422,6 +422,9 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
         time.sleep(PAUSA_RSS)
         try:
             resp = requests.get(feed_url, headers=headers_gnews, timeout=15)
+            if resp.status_code != 200 or (b"<rss" not in resp.content[:500] and b"<feed" not in resp.content[:500]):
+                print(f"Aviso RSS Directo ({feed_url}): no es XML (HTTP {resp.status_code})")
+                continue
             root = ET.fromstring(resp.content)
             items = list(root.iter("item"))
             print(f"RSS Directo ({extraer_medio(feed_url)}) -> {len(items)} notas")
@@ -543,7 +546,7 @@ def ejecutar_escaneo(incluir_ddg: bool = True) -> dict:
             texto_para_buscar = f"TITULAR: {item['titulo']}\nCUERPO: {contenido_base}"
 
             if not menciona_objetivo(texto_para_buscar):
-                print(f"Descartado (no aparece ni en título ni en cuerpo): {item['titulo'][:65]}")
+                #print(f"Descartado (no aparece ni en título ni en cuerpo): {item['titulo'][:65]}")
                 continue
 
             texto_para_ia = f"TITULAR: {item['titulo']}\nFRAGMENTO: {extraer_fragmento_relevante(contenido_base)}"
