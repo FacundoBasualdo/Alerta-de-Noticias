@@ -174,7 +174,7 @@ def extraer_fragmento_relevante(texto: str, ventana: int = 1200) -> str:
     if len(texto) <= 3500:
         return texto
     t_norm = quitar_acentos(texto.lower())
-    for clave in ["santacroce", "roly", "rolvider", "intendente de funes", "funes"]:
+    for clave in ["santacroce", "rolvider", "roly", "intendente de funes", "funes"]:
         pos = t_norm.find(clave)
         if pos != -1:
             inicio = max(0, pos - ventana)
@@ -290,11 +290,11 @@ def buscar_noticias_y_web(incluir_ddg: bool = True) -> list:
     resultados = []
     urls_vistas = set()
 
-    # 1. GOOGLE NEWS RSS (2 consultas con pausa de 4s para cubrir menciones directas y política de Funes)
     consultas_gnews = [
         f'("{PERSONA}" OR "{PERSONA_COMPLETA}" OR "Santacroce" OR ("intendente" AND "Funes")) when:3d',
-        '"Funes" ("Gobernador" OR "municipio" OR "municipalidad" OR "concejo" OR "obras" OR "Rosario" OR "Santacroce" OR "intendente") when:1d'
+        '"Funes" ("municipio" OR "municipalidad" OR "concejo" OR "intendente" OR "gobernador") when:1d'
     ]
+
 
     headers_gnews = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
